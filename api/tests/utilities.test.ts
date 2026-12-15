@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
@@ -613,8 +613,6 @@ describe('BackupService (VACUUM INTO)', () => {
       insertAccount(db, { name: 'Backup Wallet', initialBalance: 2_500_000 });
       const backup = new BackupService(db);
 
-      const beforeTmpEntries = readdirSync(tmpdir()).filter((e) => e.startsWith('granary-backup-'));
-
       const buf = backup.createSnapshotBuffer();
       expect(buf.subarray(0, 15).toString('utf8')).toBe('SQLite format 3');
 
@@ -634,14 +632,14 @@ describe('BackupService (VACUUM INTO)', () => {
       }
 
       const handle = backup.createSnapshotStream();
+      const streamTempDir = path.dirname(String(handle.stream.path));
+      expect(existsSync(streamTempDir)).toBe(true);
       expect(handle.sizeBytes).toBeGreaterThan(0);
       expect(handle.filename).toMatch(/^granary-backup-\d{4}-\d{2}-\d{2}\.sqlite$/);
       const streamedBuf = await readStreamToBuffer(handle.stream);
       handle.cleanup();
       expect(streamedBuf.subarray(0, 15).toString('utf8')).toBe('SQLite format 3');
-
-      const afterTmpEntries = readdirSync(tmpdir()).filter((e) => e.startsWith('granary-backup-'));
-      expect(afterTmpEntries).toEqual(beforeTmpEntries);
+      expect(existsSync(streamTempDir)).toBe(false);
     } finally {
       for (const dir of snapshotDirs) {
         rmSync(dir, { recursive: true, force: true });
