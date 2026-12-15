@@ -1,0 +1,27 @@
+# Dependencies and build outputs
+node_modules/
+dist/
+dist-types/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment, secrets, and local databases
+.env
+.env.*
+!.env.example
+credentials.json
+*.session.json
+*.token.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Test artifacts and OS files
+test-results/
+playwright-report/
+.DS_Store
+*.log

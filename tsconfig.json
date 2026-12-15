@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./shared" },
+    { "path": "./shared/tests" },
+    { "path": "./api" },
+    { "path": "./api/tests" },
+    { "path": "./web" }
+  ]
+}

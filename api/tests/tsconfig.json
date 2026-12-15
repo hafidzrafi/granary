@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "..",
+    "outDir": "../dist-types",
+    "emitDeclarationOnly": true,
+    "types": ["node"]
+  },
+  "references": [{ "path": ".." }, { "path": "../../shared" }],
+  "include": ["./**/*.ts", "../src/types/node-sqlite.d.ts"]
+}
