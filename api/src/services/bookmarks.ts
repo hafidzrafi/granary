@@ -12,7 +12,8 @@ import {
 import type { Database } from 'node:sqlite';
 import { z } from 'zod';
 import { withImmediateTx } from '../db/tx.js';
-import { DomainError, parseWithSchema } from './settings.js';
+import { DomainError, isTransferExpenseEnabled, parseWithSchema } from './settings.js';
+import { classifyTransfer } from './transactions.js';
 
 interface BookmarkRow {
   readonly id: string;
@@ -111,6 +112,64 @@ export function validateEntryReferences(conn: Database, input: EntryRefCheckInpu
     }
   }
 
+  if (input.type === 'transfer') {
+    const transferExpenseEnabled = isTransferExpenseEnabled(conn);
+    const kind = classifyTransfer(
+      srcAccount.is_on_budget === 1,
+      dstAccount !== undefined && dstAccount.is_on_budget === 1,
+      transferExpenseEnabled,
+    );
+    if (kind === 'outflow') {
+      if (input.categoryId === null) {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          'On-budget to off-budget transfers require an expense category',
+          400,
+        );
+      }
+      const category = conn
+        .prepare('SELECT id, type FROM categories WHERE id = ?')
+        .get(input.categoryId) as unknown as CategoryExistRow | undefined;
+      if (category === undefined) {
+        throw new DomainError('CATEGORY_NOT_FOUND', `Category not found: ${input.categoryId}`, 404);
+      }
+      if (category.type !== 'expense') {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          `Category type mismatch: expected expense, got ${category.type}`,
+          400,
+        );
+      }
+    } else if (kind === 'inflow') {
+      if (input.categoryId !== null) {
+        const category = conn
+          .prepare('SELECT id, type FROM categories WHERE id = ?')
+          .get(input.categoryId) as unknown as CategoryExistRow | undefined;
+        if (category === undefined) {
+          throw new DomainError(
+            'CATEGORY_NOT_FOUND',
+            `Category not found: ${input.categoryId}`,
+            404,
+          );
+        }
+        if (category.type !== 'income') {
+          throw new DomainError(
+            'VALIDATION_ERROR',
+            `Category type mismatch: expected income, got ${category.type}`,
+            400,
+          );
+        }
+      }
+    } else if (input.categoryId !== null) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'Internal and off-budget transfers cannot specify a category',
+        400,
+      );
+    }
+    return;
+  }
+
   if (input.categoryId !== null) {
     const category = conn
       .prepare('SELECT id, type FROM categories WHERE id = ?')
@@ -118,25 +177,13 @@ export function validateEntryReferences(conn: Database, input: EntryRefCheckInpu
     if (category === undefined) {
       throw new DomainError('CATEGORY_NOT_FOUND', `Category not found: ${input.categoryId}`, 404);
     }
-    const expectedType: CategoryType = input.type === 'transfer' ? 'expense' : input.type;
-    if (category.type !== expectedType) {
+    if (category.type !== input.type) {
       throw new DomainError(
         'VALIDATION_ERROR',
-        `Category type mismatch: expected ${expectedType}, got ${category.type}`,
+        `Category type mismatch: expected ${input.type}, got ${category.type}`,
         400,
       );
     }
-  } else if (
-    input.type === 'transfer' &&
-    srcAccount.is_on_budget === 1 &&
-    dstAccount !== undefined &&
-    dstAccount.is_on_budget === 0
-  ) {
-    throw new DomainError(
-      'VALIDATION_ERROR',
-      'On-budget to off-budget transfers require an expense category',
-      400,
-    );
   }
 }
 
@@ -157,7 +204,10 @@ function mapBookmarkRow(row: BookmarkRow): BookmarkRecord {
 }
 
 const reorderBookmarksSchema = z.object({
-  orderedIds: z.array(uuidSchema).min(1, { error: 'At least one bookmark ID is required' }),
+  orderedIds: z
+    .array(uuidSchema)
+    .min(1, { error: 'At least one bookmark ID is required' })
+    .max(500, { error: 'At most 500 bookmark IDs are allowed' }),
 });
 
 /**

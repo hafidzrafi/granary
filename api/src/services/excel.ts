@@ -1,5 +1,7 @@
-import { Readable } from 'node:stream';
+import { existsSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import {
+  MAX_RECORD_RUPIAH,
   assertSafeRupiah,
   formatDateParts,
   isValidJakartaDate,
@@ -15,7 +17,20 @@ import {
 import ExcelJS from 'exceljs';
 import type { Database } from 'node:sqlite';
 import { withImmediateTx } from '../db/tx.js';
-import { DomainError, parseWithSchema } from './settings.js';
+import type {
+  ExcelWorkerInput,
+  ExcelWorkerOutput,
+  ExtractedExcelRow,
+  PrimitiveCellValue,
+} from './excelWorker.js';
+import { DomainError, isTransferExpenseEnabled, parseWithSchema } from './settings.js';
+import { classifyTransfer } from './transactions.js';
+
+export const MAX_EXCEL_BYTES = 10 * 1024 * 1024;
+export const MAX_IMPORT_ROWS = 10_000;
+const EXCEL_PARSE_TIMEOUT_MS = 15_000;
+const EXCEL_WORKER_MAX_OLD_GEN_MB = 256;
+const FORMULA_INJECTION_RE = /^[\t\r ]*[=+\-@]/;
 
 export interface ExcelExportOptions {
   readonly from?: string;
@@ -114,23 +129,6 @@ interface ParsedExcelRow {
   readonly parentNote: string | null;
 }
 
-interface ColumnMap {
-  readonly date?: number;
-  readonly occurredAt?: number;
-  readonly type?: number;
-  readonly account?: number;
-  readonly toAccount?: number;
-  readonly category?: number;
-  readonly subcategory?: number;
-  readonly amount?: number;
-  readonly fee?: number;
-  readonly note?: number;
-  readonly description?: number;
-  readonly tags?: number;
-  readonly splitGroup?: number;
-  readonly parentNote?: number;
-}
-
 const EXPORT_HEADERS = [
   'Date',
   'Occurred At',
@@ -148,67 +146,135 @@ const EXPORT_HEADERS = [
   'Parent Note',
 ] as const;
 
-const HEADER_ALIASES: ReadonlyMap<string, keyof ColumnMap> = new Map([
-  ['date', 'date'],
-  ['tx_date', 'date'],
-  ['tx date', 'date'],
-  ['occurred at', 'occurredAt'],
-  ['occurred_at', 'occurredAt'],
-  ['type', 'type'],
-  ['income/expense', 'type'],
-  ['account', 'account'],
-  ['from account', 'account'],
-  ['to account', 'toAccount'],
-  ['to_account', 'toAccount'],
-  ['destination account', 'toAccount'],
-  ['category', 'category'],
-  ['subcategory', 'subcategory'],
-  ['sub category', 'subcategory'],
-  ['amount', 'amount'],
-  ['idr', 'amount'],
-  ['fee', 'fee'],
-  ['fee amount', 'fee'],
-  ['fee_amount', 'fee'],
-  ['note', 'note'],
-  ['description', 'description'],
-  ['tags', 'tags'],
-  ['split group', 'splitGroup'],
-  ['split_group', 'splitGroup'],
-  ['parent note', 'parentNote'],
-  ['parent_note', 'parentNote'],
-]);
-
-function unwrapCellValue(value: ExcelJS.CellValue): unknown {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === 'object' && !(value instanceof Date)) {
-    if ('result' in value && value.result !== undefined) {
-      return value.result;
-    }
-    if ('richText' in value && Array.isArray(value.richText)) {
-      return value.richText.map((part) => part.text).join('');
-    }
-    if ('text' in value && typeof value.text === 'string') {
-      return value.text;
-    }
+function neutralizeFormulaCell(value: string): string {
+  if (FORMULA_INJECTION_RE.test(value)) {
+    return `'${value}`;
   }
   return value;
 }
 
-function cellAsTrimmedString(row: ExcelJS.Row, colIndex: number | undefined): string {
-  if (colIndex === undefined) {
-    return '';
+function unescapeFormulaCell(value: string): string {
+  if (value.startsWith("'") && FORMULA_INJECTION_RE.test(value.slice(1))) {
+    return value.slice(1);
   }
-  const raw = unwrapCellValue(row.getCell(colIndex).value);
-  if (raw === null || raw === undefined) {
+  return value;
+}
+
+function hasZipMagicBytes(buffer: Buffer): boolean {
+  return (
+    buffer.byteLength >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04
+  );
+}
+
+function resolveExcelWorkerUrl(): URL {
+  const jsUrl = new URL('./excelWorker.js', import.meta.url);
+  if (existsSync(jsUrl)) {
+    return jsUrl;
+  }
+  const tsUrl = new URL('./excelWorker.ts', import.meta.url);
+  if (existsSync(tsUrl)) {
+    return tsUrl;
+  }
+  return jsUrl;
+}
+
+function parseWorkbookInWorker(buffer: Buffer): Promise<readonly ExtractedExcelRow[]> {
+  return new Promise((resolve, reject) => {
+    const workerInput: ExcelWorkerInput = {
+      buffer: new Uint8Array(buffer),
+      maxRows: MAX_IMPORT_ROWS,
+    };
+
+    const worker = new Worker(resolveExcelWorkerUrl(), {
+      workerData: workerInput,
+      resourceLimits: {
+        maxOldGenerationSizeMb: EXCEL_WORKER_MAX_OLD_GEN_MB,
+      },
+    });
+
+    let settled = false;
+
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      void worker.terminate();
+    };
+
+    const settleResolve = (rows: readonly ExtractedExcelRow[]): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      resolve(rows);
+    };
+
+    const settleReject = (err: DomainError): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const timer = setTimeout(() => {
+      settleReject(new DomainError('INVALID_EXCEL_FILE', 'Excel workbook parsing timed out', 400));
+    }, EXCEL_PARSE_TIMEOUT_MS);
+
+    worker.on('message', (msg: ExcelWorkerOutput) => {
+      if (msg.ok) {
+        settleResolve(msg.rows);
+        return;
+      }
+      if (msg.errorCode === 'INVALID_EXCEL_HEADERS') {
+        const missing = msg.missingColumns ?? [];
+        settleReject(
+          new DomainError(
+            'INVALID_EXCEL_HEADERS',
+            `Missing required Excel columns: ${missing.join(', ')}`,
+            400,
+            { missingColumns: missing },
+          ),
+        );
+        return;
+      }
+      if (msg.errorCode === 'EXCEL_ROW_LIMIT_EXCEEDED') {
+        settleReject(
+          new DomainError(
+            'EXCEL_ROW_LIMIT_EXCEEDED',
+            `Excel import exceeds maximum of ${String(MAX_IMPORT_ROWS)} rows`,
+            400,
+          ),
+        );
+        return;
+      }
+      settleReject(new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400));
+    });
+
+    worker.on('error', () => {
+      settleReject(new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400));
+    });
+
+    worker.on('exit', () => {
+      settleReject(new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400));
+    });
+  });
+}
+
+function primitiveAsTrimmedString(raw: PrimitiveCellValue, unescapeFormula = false): string {
+  if (raw === null) {
     return '';
   }
   if (raw instanceof Date) {
     return formatDateParts(raw.getUTCFullYear(), raw.getUTCMonth() + 1, raw.getUTCDate());
   }
   if (typeof raw === 'string') {
-    return raw.trim();
+    const text = unescapeFormula ? unescapeFormulaCell(raw) : raw;
+    return text.trim();
   }
   if (typeof raw === 'number' || typeof raw === 'boolean') {
     return String(raw).trim();
@@ -216,7 +282,7 @@ function cellAsTrimmedString(row: ExcelJS.Row, colIndex: number | undefined): st
   return '';
 }
 
-function parseExcelDateCell(value: unknown): string | null {
+function parseExcelDateCell(value: PrimitiveCellValue): string | null {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     return formatDateParts(value.getUTCFullYear(), value.getUTCMonth() + 1, value.getUTCDate());
   }
@@ -246,9 +312,9 @@ function parseExcelDateCell(value: unknown): string | null {
   return null;
 }
 
-function parseExcelAmountCell(value: unknown): Rupiah | null {
+function parseExcelAmountCell(value: PrimitiveCellValue): Rupiah | null {
   if (typeof value === 'number') {
-    if (!Number.isSafeInteger(value)) {
+    if (!Number.isSafeInteger(value) || Math.abs(value) > MAX_RECORD_RUPIAH) {
       return null;
     }
     return assertSafeRupiah(value);
@@ -259,7 +325,11 @@ function parseExcelAmountCell(value: unknown): Rupiah | null {
       return null;
     }
     try {
-      return parseIdr(trimmed);
+      const parsed = parseIdr(trimmed);
+      if (Math.abs(parsed) > MAX_RECORD_RUPIAH) {
+        return null;
+      }
+      return parsed;
     } catch {
       return null;
     }
@@ -273,38 +343,6 @@ function parseTransactionType(raw: string): TransactionType | null {
   if (normalized === 'expense' || normalized === 'expenses') return 'expense';
   if (normalized === 'transfer') return 'transfer';
   return null;
-}
-
-function buildColumnMap(headerRow: ExcelJS.Row): ColumnMap {
-  const map: Record<keyof ColumnMap, number | undefined> = {
-    date: undefined,
-    occurredAt: undefined,
-    type: undefined,
-    account: undefined,
-    toAccount: undefined,
-    category: undefined,
-    subcategory: undefined,
-    amount: undefined,
-    fee: undefined,
-    note: undefined,
-    description: undefined,
-    tags: undefined,
-    splitGroup: undefined,
-    parentNote: undefined,
-  };
-
-  headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-    const raw = unwrapCellValue(cell.value);
-    if (typeof raw !== 'string') {
-      return;
-    }
-    const key = HEADER_ALIASES.get(raw.trim().toLowerCase());
-    if (key !== undefined && map[key] === undefined) {
-      map[key] = colNumber;
-    }
-  });
-
-  return map;
 }
 
 function normalizeTagNames(rawTags: string): string[] {
@@ -321,24 +359,14 @@ function normalizeTagNames(rawTags: string): string[] {
   return [...unique];
 }
 
-function isCellEmptyValue(val: unknown): boolean {
-  if (val === null || val === undefined) {
+function isCellEmptyValue(val: PrimitiveCellValue): boolean {
+  if (val === null) {
     return true;
   }
   if (typeof val === 'string') {
     return val.trim().length === 0;
   }
   return false;
-}
-
-function isRowEmpty(row: ExcelJS.Row, maxCol: number): boolean {
-  for (let col = 1; col <= maxCol; col++) {
-    const val = unwrapCellValue(row.getCell(col).value);
-    if (!isCellEmptyValue(val)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function toPreviewRow(row: ParsedExcelRow): ExcelImportPreviewRow {
@@ -361,8 +389,8 @@ function toPreviewRow(row: ParsedExcelRow): ExcelImportPreviewRow {
 }
 
 /**
- * Exports ledger transactions to Realbyte-compatible `.xlsx` workbooks and
- * imports `.xlsx` payloads with dry-run validation and atomic SQLite commits.
+ * Exports ledger transactions to Granary `.xlsx` workbooks and
+ * imports `.xlsx` payloads with isolated parsing, dry-run validation, and atomic SQLite commits.
  */
 export class ExcelService {
   private readonly db: Database;
@@ -469,7 +497,10 @@ export class ExcelService {
     headerRow.font = { bold: true };
 
     const addDataRow = (values: readonly (string | number)[]): void => {
-      const added = sheet.addRow([...values]);
+      const safeValues = values.map((val) =>
+        typeof val === 'string' ? neutralizeFormulaCell(val) : val,
+      );
+      const added = sheet.addRow(safeValues);
       added.getCell(8).numFmt = '#,##0';
       added.getCell(9).numFmt = '#,##0';
     };
@@ -536,37 +567,15 @@ export class ExcelService {
     if (buffer.byteLength === 0) {
       throw new DomainError('INVALID_EXCEL_FILE', 'Uploaded Excel file is empty', 400);
     }
-
-    const workbook = new ExcelJS.Workbook();
-    try {
-      await workbook.xlsx.read(Readable.from(buffer));
-    } catch (error: unknown) {
-      throw new DomainError(
-        'INVALID_EXCEL_FILE',
-        error instanceof Error ? error.message : 'Unable to parse Excel workbook',
-        400,
-      );
+    if (buffer.byteLength > MAX_EXCEL_BYTES) {
+      throw new DomainError('PAYLOAD_TOO_LARGE', 'Uploaded Excel file exceeds 10 MB limit', 413);
+    }
+    if (!hasZipMagicBytes(buffer)) {
+      throw new DomainError('INVALID_EXCEL_FILE', 'Uploaded file is not a valid .xlsx workbook', 400);
     }
 
-    const sheet = workbook.getWorksheet('Transactions') ?? workbook.worksheets[0];
-    if (sheet === undefined || sheet.rowCount < 1) {
-      throw new DomainError('INVALID_EXCEL_FILE', 'Workbook does not contain a readable worksheet', 400);
-    }
-
-    const columnMap = buildColumnMap(sheet.getRow(1));
-    const missingColumns: string[] = [];
-    if (columnMap.date === undefined) missingColumns.push('Date');
-    if (columnMap.type === undefined) missingColumns.push('Type');
-    if (columnMap.account === undefined) missingColumns.push('Account');
-    if (columnMap.amount === undefined) missingColumns.push('Amount');
-    if (missingColumns.length > 0) {
-      throw new DomainError(
-        'INVALID_EXCEL_HEADERS',
-        `Missing required Excel columns: ${missingColumns.join(', ')}`,
-        400,
-        { missingColumns },
-      );
-    }
+    const extractedRows = await parseWorkbookInWorker(buffer);
+    const transferExpenseEnabled = isTransferExpenseEnabled(this.db);
 
     const accountRows = this.db
       .prepare('SELECT id, name, is_on_budget FROM accounts')
@@ -608,36 +617,33 @@ export class ExcelService {
 
     const errors: ExcelImportError[] = [];
     const parsedRows: ParsedExcelRow[] = [];
-    const maxCol = sheet.columnCount;
-    let totalRows = 0;
+    const totalRows = extractedRows.length;
 
-    for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
-      const row = sheet.getRow(rowNumber);
-      if (isRowEmpty(row, maxCol)) {
-        continue;
-      }
-      totalRows += 1;
+    for (const row of extractedRows) {
+      const { rowNumber } = row;
 
-      const rawDate =
-        columnMap.date !== undefined ? unwrapCellValue(row.getCell(columnMap.date).value) : null;
-      const txDate = parseExcelDateCell(rawDate);
+      const txDate = parseExcelDateCell(row.date);
       if (txDate === null) {
         errors.push({ rowNumber, field: 'Date', message: 'Invalid or missing transaction date' });
       }
 
-      const rawOccurredAt = cellAsTrimmedString(row, columnMap.occurredAt);
+      const rawOccurredAt = primitiveAsTrimmedString(row.occurredAt, true);
       let occurredAt =
         txDate !== null ? new Date(`${txDate}T00:00:00+07:00`).toISOString() : '';
       if (rawOccurredAt.length > 0) {
         const parsedMs = Date.parse(rawOccurredAt);
         if (!Number.isFinite(parsedMs)) {
-          errors.push({ rowNumber, field: 'Occurred At', message: `Invalid timestamp: ${rawOccurredAt}` });
+          errors.push({
+            rowNumber,
+            field: 'Occurred At',
+            message: `Invalid timestamp: ${rawOccurredAt}`,
+          });
         } else {
           occurredAt = new Date(parsedMs).toISOString();
         }
       }
 
-      const rawType = cellAsTrimmedString(row, columnMap.type);
+      const rawType = primitiveAsTrimmedString(row.type, true);
       const txType = parseTransactionType(rawType);
       if (txType === null) {
         errors.push({
@@ -647,7 +653,7 @@ export class ExcelService {
         });
       }
 
-      const accountName = cellAsTrimmedString(row, columnMap.account);
+      const accountName = primitiveAsTrimmedString(row.account, true);
       const srcResolved =
         accountName.length > 0
           ? resolveAccount(accountName)
@@ -656,7 +662,7 @@ export class ExcelService {
         errors.push({ rowNumber, field: 'Account', message: srcResolved.error });
       }
 
-      const toAccountNameRaw = cellAsTrimmedString(row, columnMap.toAccount);
+      const toAccountNameRaw = primitiveAsTrimmedString(row.toAccount, true);
       let dstAccount: AccountLookupRow | undefined;
       if (txType === 'transfer') {
         if (toAccountNameRaw.length === 0) {
@@ -692,11 +698,7 @@ export class ExcelService {
         });
       }
 
-      const rawAmount =
-        columnMap.amount !== undefined
-          ? unwrapCellValue(row.getCell(columnMap.amount).value)
-          : null;
-      const amount = parseExcelAmountCell(rawAmount);
+      const amount = parseExcelAmountCell(row.amount);
       if (amount === null || amount <= 0) {
         errors.push({
           rowNumber,
@@ -705,11 +707,9 @@ export class ExcelService {
         });
       }
 
-      const rawFee =
-        columnMap.fee !== undefined ? unwrapCellValue(row.getCell(columnMap.fee).value) : null;
       let feeAmount: Rupiah = assertSafeRupiah(0);
-      if (!isCellEmptyValue(rawFee)) {
-        const parsedFee = parseExcelAmountCell(rawFee);
+      if (!isCellEmptyValue(row.fee)) {
+        const parsedFee = parseExcelAmountCell(row.fee);
         if (parsedFee === null || parsedFee < 0) {
           errors.push({
             rowNumber,
@@ -727,18 +727,19 @@ export class ExcelService {
         }
       }
 
-      const categoryNameRaw = cellAsTrimmedString(row, columnMap.category);
-      const subcategoryNameRaw = cellAsTrimmedString(row, columnMap.subcategory);
-      let categoryId: string | null = null;
-
-      if (subcategoryNameRaw.length > 0 && categoryNameRaw.length === 0) {
+      if (amount !== null && !Number.isSafeInteger(amount + feeAmount)) {
         errors.push({
           rowNumber,
-          field: 'Category',
-          message: 'Parent category is required when subcategory is specified',
+          field: 'Fee',
+          message: 'Combined amount and fee must remain a safe integer Rupiah value',
         });
-      } else if (categoryNameRaw.length > 0 && txType !== null) {
-        const expectedCatType: CategoryType = txType === 'transfer' ? 'expense' : txType;
+      }
+
+      const categoryNameRaw = primitiveAsTrimmedString(row.category, true);
+      const subcategoryNameRaw = primitiveAsTrimmedString(row.subcategory, true);
+      let categoryId: string | null = null;
+
+      const resolveCategoryForType = (expectedCatType: CategoryType): string | null => {
         const parentCat = topCategories.get(
           `${expectedCatType}:${categoryNameRaw.toLowerCase()}`,
         );
@@ -748,7 +749,9 @@ export class ExcelService {
             field: 'Category',
             message: `Unknown ${expectedCatType} category: "${categoryNameRaw}"`,
           });
-        } else if (subcategoryNameRaw.length > 0) {
+          return null;
+        }
+        if (subcategoryNameRaw.length > 0) {
           const subCat = subCategories.get(
             `${parentCat.id}:${subcategoryNameRaw.toLowerCase()}`,
           );
@@ -758,30 +761,97 @@ export class ExcelService {
               field: 'Subcategory',
               message: `Unknown subcategory "${subcategoryNameRaw}" under "${parentCat.name}"`,
             });
-          } else {
-            categoryId = subCat.id;
+            return null;
           }
-        } else {
-          categoryId = parentCat.id;
+          return subCat.id;
         }
-      } else if (
-        txType === 'transfer' &&
-        srcResolved.account !== undefined &&
-        dstAccount !== undefined &&
-        srcResolved.account.is_on_budget === 1 &&
-        dstAccount.is_on_budget === 0
-      ) {
+        return parentCat.id;
+      };
+
+      if (subcategoryNameRaw.length > 0 && categoryNameRaw.length === 0) {
         errors.push({
           rowNumber,
           field: 'Category',
-          message: 'On-budget to off-budget transfers require an expense category',
+          message: 'Parent category is required when subcategory is specified',
+        });
+      } else if (txType === 'transfer') {
+        if (srcResolved.account !== undefined && dstAccount !== undefined) {
+          const transferKind = classifyTransfer(
+            srcResolved.account.is_on_budget === 1,
+            dstAccount.is_on_budget === 1,
+            transferExpenseEnabled,
+          );
+          if (transferKind === 'outflow') {
+            if (categoryNameRaw.length === 0) {
+              errors.push({
+                rowNumber,
+                field: 'Category',
+                message: 'On-budget to off-budget transfers require an expense category',
+              });
+            } else {
+              categoryId = resolveCategoryForType('expense');
+            }
+          } else if (transferKind === 'inflow') {
+            if (categoryNameRaw.length > 0) {
+              categoryId = resolveCategoryForType('income');
+            }
+          } else if (categoryNameRaw.length > 0) {
+            errors.push({
+              rowNumber,
+              field: 'Category',
+              message: 'Internal and off-budget transfers cannot have a category',
+            });
+          }
+        }
+      } else if (categoryNameRaw.length > 0 && txType !== null) {
+        categoryId = resolveCategoryForType(txType);
+      }
+
+      const note = primitiveAsTrimmedString(row.note, true);
+      if (note.length > 500) {
+        errors.push({
+          rowNumber,
+          field: 'Note',
+          message: 'Note must be at most 500 characters',
         });
       }
 
-      const splitGroupRaw = cellAsTrimmedString(row, columnMap.splitGroup);
+      const description = primitiveAsTrimmedString(row.description, true);
+      if (description.length > 2000) {
+        errors.push({
+          rowNumber,
+          field: 'Description',
+          message: 'Description must be at most 2000 characters',
+        });
+      }
+
+      const tags = normalizeTagNames(primitiveAsTrimmedString(row.tags, true));
+      if (tags.length > 50) {
+        errors.push({
+          rowNumber,
+          field: 'Tags',
+          message: 'At most 50 tags are allowed',
+        });
+      }
+      if (tags.some((tag) => tag.length > 64)) {
+        errors.push({
+          rowNumber,
+          field: 'Tags',
+          message: 'Each tag must be at most 64 characters',
+        });
+      }
+
+      const splitGroupRaw = primitiveAsTrimmedString(row.splitGroup, true);
       const splitGroup = splitGroupRaw.length > 0 ? splitGroupRaw : null;
-      const parentNoteRaw = cellAsTrimmedString(row, columnMap.parentNote);
+      const parentNoteRaw = primitiveAsTrimmedString(row.parentNote, true);
       const parentNote = parentNoteRaw.length > 0 ? parentNoteRaw : null;
+      if (parentNote !== null && parentNote.length > 500) {
+        errors.push({
+          rowNumber,
+          field: 'Parent Note',
+          message: 'Parent Note must be at most 500 characters',
+        });
+      }
 
       if (
         txDate !== null &&
@@ -804,9 +874,9 @@ export class ExcelService {
           subcategoryName: subcategoryNameRaw.length > 0 ? subcategoryNameRaw : null,
           amount,
           feeAmount,
-          note: cellAsTrimmedString(row, columnMap.note),
-          description: cellAsTrimmedString(row, columnMap.description),
-          tags: normalizeTagNames(cellAsTrimmedString(row, columnMap.tags)),
+          note,
+          description,
+          tags,
           splitGroup,
           parentNote,
         });
@@ -842,6 +912,13 @@ export class ExcelService {
         });
         continue;
       }
+      if (lines.length > 100) {
+        errors.push({
+          rowNumber: firstLine.rowNumber,
+          field: 'Split Group',
+          message: `Split group "${groupKey}" exceeds maximum of 100 split lines`,
+        });
+      }
       for (const line of lines) {
         if (line.type === 'transfer') {
           errors.push({
@@ -868,6 +945,30 @@ export class ExcelService {
             message: `Split group "${groupKey}" lines must share Date, Type, and Account`,
           });
         }
+      }
+      try {
+        const totalAmount = sumRupiah(lines.map((line) => line.amount));
+        if (totalAmount > MAX_RECORD_RUPIAH) {
+          errors.push({
+            rowNumber: firstLine.rowNumber,
+            field: 'Amount',
+            message: `Split group "${groupKey}" total exceeds maximum Rupiah limit`,
+          });
+        }
+      } catch {
+        errors.push({
+          rowNumber: firstLine.rowNumber,
+          field: 'Amount',
+          message: `Split group "${groupKey}" total exceeds safe integer Rupiah range`,
+        });
+      }
+      const mergedTags = new Set(lines.flatMap((line) => line.tags));
+      if (mergedTags.size > 50) {
+        errors.push({
+          rowNumber: firstLine.rowNumber,
+          field: 'Tags',
+          message: `Split group "${groupKey}" exceeds maximum of 50 merged tags`,
+        });
       }
     }
 

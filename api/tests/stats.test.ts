@@ -11,6 +11,8 @@ import {
   getFilterSummary,
   getStats,
 } from '../src/services/stats.js';
+import { SettingsService } from '../src/services/settings.js';
+import { TransactionsService } from '../src/services/transactions.js';
 
 const GROUP_CASH = '10000000-0000-4000-8000-000000000001';
 const GROUP_BANK = '10000000-0000-4000-8000-000000000002';
@@ -346,6 +348,86 @@ describe('StatsService (distributions, 4-case Transfer-Expense matrix, 8-month d
       expect(() =>
         getFilterSummary(db, { from: '2026-12-31', to: '2026-12-01' }),
       ).toThrow(DomainError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('maintains off->on inflow fee + income category parity with Transactions and respects transferExpenseEnabled: false', () => {
+    const db = setupDb();
+    try {
+      const settings = new SettingsService(db);
+      const txService = new TransactionsService(db);
+      const bankId = insertAccount(db, { groupId: GROUP_BANK, name: 'BCA', isOnBudget: true });
+      const savingsId = insertAccount(db, {
+        groupId: GROUP_SAVINGS,
+        name: 'Savings',
+        isOnBudget: false,
+      });
+
+      // Off -> On transfer with fee + income category
+      insertTx(db, {
+        type: 'transfer',
+        txDate: '2026-12-05',
+        accountId: savingsId,
+        toAccountId: bankId,
+        categoryId: CAT_SALARY,
+        amount: 400_000,
+        feeAmount: 3_500,
+      });
+      // On -> Off transfer with expense category + fee
+      insertTx(db, {
+        type: 'transfer',
+        txDate: '2026-12-06',
+        accountId: bankId,
+        toAccountId: savingsId,
+        categoryId: CAT_SHOPPING,
+        amount: 600_000,
+        feeAmount: 2_500,
+      });
+
+      const txSummary = txService.listTransactions({ from: '2026-12-01', to: '2026-12-31' }).summary;
+      const statsIncome = getStats(db, {
+        mode: 'monthly',
+        type: 'income',
+        anchorDate: '2026-12-15',
+      });
+      const filterSummary = getFilterSummary(db, { from: '2026-12-01', to: '2026-12-31' });
+
+      expect(statsIncome.totalIncome).toBe(400_000);
+      expect(statsIncome.totalExpense).toBe(602_500);
+      expect(statsIncome.categories.find((c) => c.categoryId === CAT_SALARY)?.amount).toBe(400_000);
+      expect(filterSummary.income.total).toBe(txSummary.income);
+      expect(filterSummary.expenses.total).toBe(txSummary.expenses);
+      expect(statsIncome.totalIncome).toBe(txSummary.income);
+      expect(statsIncome.totalExpense).toBe(txSummary.expenses);
+
+      // Disable transferExpenseEnabled -> all transfers classified as internal
+      settings.updateSettings({ transferExpenseEnabled: false });
+
+      const disabledStats = getStats(db, {
+        mode: 'monthly',
+        type: 'expense',
+        anchorDate: '2026-12-15',
+      });
+      const disabledFilter = getFilterSummary(db, { from: '2026-12-01', to: '2026-12-31' });
+      const disabledTx = txService.listTransactions({
+        from: '2026-12-01',
+        to: '2026-12-31',
+      }).summary;
+      const shoppingDrill = getCategoryDrillDown(db, CAT_SHOPPING, { anchorMonth: '2026-12' });
+      const salaryDrill = getCategoryDrillDown(db, CAT_SALARY, { anchorMonth: '2026-12' });
+      const feeDrill = getCategoryDrillDown(db, SYSTEM_TRANSFER_FEE_CATEGORY_ID, {
+        anchorMonth: '2026-12',
+      });
+
+      expect(disabledStats.totalIncome).toBe(0);
+      expect(disabledStats.totalExpense).toBe(6_000);
+      expect(disabledFilter.income.total).toBe(disabledTx.income);
+      expect(disabledFilter.expenses.total).toBe(disabledTx.expenses);
+      expect(shoppingDrill.totalAmount).toBe(0);
+      expect(salaryDrill.totalAmount).toBe(0);
+      expect(feeDrill.totalAmount).toBe(6_000);
     } finally {
       db.close();
     }

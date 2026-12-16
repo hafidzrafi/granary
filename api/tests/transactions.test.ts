@@ -9,6 +9,7 @@ import {
 } from '../src/db/seed.js';
 import { AccountsService, DomainError } from '../src/services/accounts.js';
 import { CategoriesService } from '../src/services/categories.js';
+import { SettingsService } from '../src/services/settings.js';
 import { TransactionsService } from '../src/services/transactions.js';
 
 let db: Database;
@@ -340,5 +341,202 @@ describe('TransactionsService (Splits, Transfer-Expense matrix, Bulk, Calendar, 
     // Bulk delete
     transactions.bulkMutate({ action: 'delete', ids: [tx2.id, tx3.id] });
     expect(transactions.listTransactions({}).items).toHaveLength(1);
+  });
+
+  it('enforces PATCH split-sum rollback (parent + children intact), rejects split type change without splits, and escapes LIKE wildcards', () => {
+    const bank = accounts.createAccount({
+      groupId: groupByName('Bank'),
+      name: 'BCA',
+      initialBalance: 1_000_000,
+    });
+
+    const created = transactions.createTransaction({
+      type: 'expense',
+      txDate: '2026-12-15',
+      accountId: bank.id,
+      amount: 150_000,
+      note: '50% off_sale',
+      splits: [
+        { categoryId: FOOD_ID, amount: 100_000, note: 'Groceries' },
+        { categoryId: SHOPPING_ID, amount: 50_000, note: 'Soap' },
+      ],
+    });
+    transactions.createTransaction({
+      type: 'expense',
+      txDate: '2026-12-16',
+      accountId: bank.id,
+      categoryId: FOOD_ID,
+      amount: 30_000,
+      note: '500 offXsale',
+    });
+
+    // Invalid split-sum PATCH leaves both parent and original child rows intact
+    expect(() => {
+      transactions.updateTransaction(created.id, {
+        amount: 200_000,
+        note: 'Mutated',
+        splits: [
+          { categoryId: FOOD_ID, amount: 100_000, note: 'Bad 1' },
+          { categoryId: TRANSPORT_ID, amount: 80_000, note: 'Bad 2' },
+        ],
+      });
+    }).toThrow(DomainError);
+
+    const afterRollback = transactions.getTransaction(created.id);
+    expect(afterRollback.amount).toBe(150_000);
+    expect(afterRollback.note).toBe('50% off_sale');
+    expect(afterRollback.splits.map((s) => [s.categoryId, s.amount, s.note])).toEqual([
+      [FOOD_ID, 100_000, 'Groceries'],
+      [SHOPPING_ID, 50_000, 'Soap'],
+    ]);
+
+    // Changing type on an existing split parent without matching splits must fail
+    expect(() => {
+      transactions.updateTransaction(created.id, { type: 'income' });
+    }).toThrow(DomainError);
+    expect(transactions.getTransaction(created.id).type).toBe('expense');
+
+    // SQLite LIKE wildcard escaping (% and _ match literally)
+    const percentSearch = transactions.listTransactions({ q: '50%' });
+    expect(percentSearch.items.map((i) => i.id)).toEqual([created.id]);
+
+    const underscoreSearch = transactions.listTransactions({ q: 'off_sale' });
+    expect(underscoreSearch.items.map((i) => i.id)).toEqual([created.id]);
+  });
+
+  it('enforces 4-case transfer category validation, inflow fee parity, and transferExpenseEnabled: false behavior', () => {
+    const settings = new SettingsService(db);
+    const bank = accounts.createAccount({
+      groupId: groupByName('Bank'),
+      name: 'Bank',
+      initialBalance: 5_000_000,
+      isOnBudget: true,
+    });
+    const cash = accounts.createAccount({
+      groupId: groupByName('Cash'),
+      name: 'Cash',
+      initialBalance: 0,
+      isOnBudget: true,
+    });
+    const savings = accounts.createAccount({
+      groupId: groupByName('Savings'),
+      name: 'Savings',
+      initialBalance: 2_000_000,
+      isOnBudget: false,
+    });
+    const invest = accounts.createAccount({
+      groupId: groupByName('Investments'),
+      name: 'Invest',
+      initialBalance: 1_000_000,
+      isOnBudget: false,
+    });
+
+    // Internal and off-budget transfers reject categories
+    expect(() =>
+      transactions.createTransaction({
+        type: 'transfer',
+        txDate: '2026-12-01',
+        accountId: bank.id,
+        toAccountId: cash.id,
+        categoryId: FOOD_ID,
+        amount: 100_000,
+      }),
+    ).toThrow(DomainError);
+    expect(() =>
+      transactions.createTransaction({
+        type: 'transfer',
+        txDate: '2026-12-01',
+        accountId: savings.id,
+        toAccountId: invest.id,
+        categoryId: FOOD_ID,
+        amount: 100_000,
+      }),
+    ).toThrow(DomainError);
+
+    // Off -> On transfer with fee + income category: fee does NOT count as on-budget expense
+    const inflow = transactions.createTransaction({
+      type: 'transfer',
+      txDate: '2026-12-02',
+      accountId: savings.id,
+      toAccountId: bank.id,
+      categoryId: SALARY_ID,
+      amount: 400_000,
+      feeAmount: 3_500,
+    });
+    expect(inflow.transferKind).toBe('inflow');
+
+    const outflow = transactions.createTransaction({
+      type: 'transfer',
+      txDate: '2026-12-03',
+      accountId: bank.id,
+      toAccountId: invest.id,
+      categoryId: SHOPPING_ID,
+      amount: 600_000,
+      feeAmount: 2_500,
+    });
+    const internal = transactions.createTransaction({
+      type: 'transfer',
+      txDate: '2026-12-04',
+      accountId: bank.id,
+      toAccountId: cash.id,
+      amount: 200_000,
+      feeAmount: 1_000,
+    });
+
+    // Bulk update_category enforces 4-case transfer validation
+    expect(() =>
+      transactions.bulkMutate({
+        action: 'update_category',
+        ids: [internal.id],
+        categoryId: FOOD_ID,
+      }),
+    ).toThrow(DomainError);
+    expect(() =>
+      transactions.bulkMutate({
+        action: 'update_category',
+        ids: [inflow.id],
+        categoryId: FOOD_ID,
+      }),
+    ).toThrow(DomainError);
+    expect(() =>
+      transactions.bulkMutate({
+        action: 'update_category',
+        ids: [outflow.id],
+        categoryId: SALARY_ID,
+      }),
+    ).toThrow(DomainError);
+
+    // Parity check with transferExpenseEnabled = true:
+    // income = 400_000 (inflow principal), expenses = 600_000 (outflow) + 2_500 (outflow fee) + 1_000 (internal fee) = 603_500
+    // Inflow fee (3_500) is NOT added to expenses!
+    const ledgerEnabled = transactions.listTransactions({ from: '2026-12-01', to: '2026-12-31' });
+    expect(ledgerEnabled.summary).toEqual({
+      income: 400_000,
+      expenses: 603_500,
+      total: -203_500,
+    });
+    expect(transactions.getCalendar('2026-12').summary).toEqual(ledgerEnabled.summary);
+    expect(transactions.getMonthly('2026').summary).toEqual(ledgerEnabled.summary);
+
+    // Disable transferExpenseEnabled -> all transfers classified as 'internal'
+    settings.updateSettings({ transferExpenseEnabled: false });
+    const ledgerDisabled = transactions.listTransactions({ from: '2026-12-01', to: '2026-12-31' });
+    expect(ledgerDisabled.items.every((item) => item.transferKind === 'internal')).toBe(true);
+    // Principal neutral; only transfer fees (3_500 + 2_500 + 1_000 = 7_000) count as expenses
+    expect(ledgerDisabled.summary).toEqual({
+      income: 0,
+      expenses: 7_000,
+      total: -7_000,
+    });
+
+    // When disabled, on -> off transfer without category is accepted
+    const uncategorizedOut = transactions.createTransaction({
+      type: 'transfer',
+      txDate: '2026-12-05',
+      accountId: bank.id,
+      toAccountId: invest.id,
+      amount: 100_000,
+    });
+    expect(uncategorizedOut.transferKind).toBe('internal');
   });
 });

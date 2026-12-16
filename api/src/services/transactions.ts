@@ -18,6 +18,7 @@ import {
 } from '@granary/shared';
 import { withImmediateTx } from '../db/tx.js';
 import { DomainError } from './accounts.js';
+import { isTransferExpenseEnabled } from './settings.js';
 
 export type TransferClassification = 'internal' | 'outflow' | 'inflow' | 'off_budget';
 
@@ -151,11 +152,16 @@ interface CursorPayload {
 
 /**
  * Maps source and destination on-budget flags to one of the 4 Transfer-Expense cases.
+ * When Transfer-Expense classification is disabled, all transfers are classified as internal.
  */
 export function classifyTransfer(
   srcOnBudget: boolean,
   dstOnBudget: boolean,
+  transferExpenseEnabled = true,
 ): TransferClassification {
+  if (!transferExpenseEnabled) {
+    return 'internal';
+  }
   if (srcOnBudget && dstOnBudget) {
     return 'internal';
   }
@@ -166,6 +172,10 @@ export function classifyTransfer(
     return 'inflow';
   }
   return 'off_budget';
+}
+
+function escapeSqlLike(value: string): string {
+  return value.replaceAll('\\', '\\\\').replaceAll('%', '\\%').replaceAll('_', '\\_');
 }
 
 function encodeCursor(cursor: CursorPayload): string {
@@ -201,6 +211,7 @@ function accumulateLedgerFlow(
     dst_on_budget: number | null;
   },
   totals: { income: number; expenses: number },
+  transferExpenseEnabled = true,
 ): void {
   if (row.type === 'income') {
     totals.income = assertSafeRupiah(totals.income + row.amount);
@@ -210,7 +221,11 @@ function accumulateLedgerFlow(
     totals.expenses = assertSafeRupiah(totals.expenses + row.amount);
     return;
   }
-  const kind = classifyTransfer(row.src_on_budget === 1, row.dst_on_budget === 1);
+  const kind = classifyTransfer(
+    row.src_on_budget === 1,
+    row.dst_on_budget === 1,
+    transferExpenseEnabled,
+  );
   if (kind === 'internal') {
     if (row.fee_amount > 0) {
       totals.expenses = assertSafeRupiah(totals.expenses + row.fee_amount);
@@ -223,9 +238,6 @@ function accumulateLedgerFlow(
   }
   if (kind === 'inflow') {
     totals.income = assertSafeRupiah(totals.income + row.amount);
-    if (row.fee_amount > 0) {
-      totals.expenses = assertSafeRupiah(totals.expenses + row.fee_amount);
-    }
   }
 }
 
@@ -254,7 +266,8 @@ export class TransactionsService {
       throw new DomainError('TRANSACTION_NOT_FOUND', `Transaction not found: ${id}`, 404);
     }
 
-    return this.hydrateTransactions([row])[0] as TransactionDto;
+    const transferExpenseEnabled = isTransferExpenseEnabled(this.db);
+    return this.hydrateTransactions([row], transferExpenseEnabled)[0] as TransactionDto;
   }
 
   createTransaction(rawInput: z.input<typeof createTransactionSchema>): TransactionDto {
@@ -393,6 +406,13 @@ export class TransactionsService {
             400,
           );
         }
+        if (!Number.isSafeInteger(nextAmount + nextFeeAmount)) {
+          throw new DomainError(
+            'VALIDATION_ERROR',
+            'Combined amount and fee must remain a safe integer Rupiah value',
+            400,
+          );
+        }
       } else {
         if (nextToAccountId !== null) {
           throw new DomainError(
@@ -425,6 +445,13 @@ export class TransactionsService {
       } else if (existing.is_split_parent === 1) {
         if (nextType === 'transfer') {
           throw new DomainError('INVALID_SPLIT', 'Transfer transactions cannot be split', 400);
+        }
+        if (nextType !== existing.type) {
+          throw new DomainError(
+            'INVALID_SPLIT_TYPE_CHANGE',
+            'Changing type on an existing split transaction requires providing matching splits',
+            400,
+          );
         }
         const childSumRow = conn
           .prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM transactions WHERE parent_tx_id = ?')
@@ -555,8 +582,12 @@ export class TransactionsService {
     return withImmediateTx(this.db, (conn) => {
       const existing = conn
         .prepare(
-          `SELECT id, parent_tx_id, is_split_parent, type, account_id, to_account_id
-           FROM transactions WHERE id IN (${placeholders})`,
+          `SELECT t.id, t.parent_tx_id, t.is_split_parent, t.type, t.account_id, t.to_account_id,
+                  src.is_on_budget AS src_on_budget, dst.is_on_budget AS dst_on_budget
+           FROM transactions t
+           JOIN accounts src ON src.id = t.account_id
+           LEFT JOIN accounts dst ON dst.id = t.to_account_id
+           WHERE t.id IN (${placeholders})`,
         )
         .all(...uniqueIds) as unknown as Array<{
         id: string;
@@ -565,6 +596,8 @@ export class TransactionsService {
         type: TransactionType;
         account_id: string;
         to_account_id: string | null;
+        src_on_budget: number;
+        dst_on_budget: number | null;
       }>;
 
       if (existing.length !== uniqueIds.length) {
@@ -603,6 +636,7 @@ export class TransactionsService {
         }
         case 'update_category': {
           const category = this.requireCategory(conn, input.categoryId);
+          const transferExpenseEnabled = isTransferExpenseEnabled(conn);
           for (const row of existing) {
             if (row.is_split_parent === 1) {
               throw new DomainError(
@@ -625,12 +659,33 @@ export class TransactionsService {
                 400,
               );
             }
-            if (row.type === 'transfer' && category.type !== 'expense') {
-              throw new DomainError(
-                'CATEGORY_TYPE_MISMATCH',
-                'Transfer category must be an expense category',
-                400,
+            if (row.type === 'transfer') {
+              const kind = classifyTransfer(
+                row.src_on_budget === 1,
+                row.dst_on_budget === 1,
+                transferExpenseEnabled,
               );
+              if (kind === 'outflow' && category.type !== 'expense') {
+                throw new DomainError(
+                  'CATEGORY_TYPE_MISMATCH',
+                  'On-budget to off-budget transfer requires an expense category',
+                  400,
+                );
+              }
+              if (kind === 'inflow' && category.type !== 'income') {
+                throw new DomainError(
+                  'CATEGORY_TYPE_MISMATCH',
+                  'Off-budget to on-budget transfer category must be an income category',
+                  400,
+                );
+              }
+              if (kind === 'internal' || kind === 'off_budget') {
+                throw new DomainError(
+                  'CATEGORY_NOT_ALLOWED',
+                  'Internal and off-budget transfers cannot have a category',
+                  400,
+                );
+              }
             }
           }
           const result = conn
@@ -720,10 +775,10 @@ export class TransactionsService {
       params.push(query.type);
     }
     if (query.q !== undefined && query.q.trim().length > 0) {
-      const pattern = `%${query.q.trim()}%`;
+      const pattern = `%${escapeSqlLike(query.q.trim())}%`;
       conditions.push(
-        `(t.note LIKE ? OR t.description LIKE ?
-          OR EXISTS (SELECT 1 FROM transactions child WHERE child.parent_tx_id = t.id AND child.note LIKE ?))`,
+        `(t.note LIKE ? ESCAPE '\\' OR t.description LIKE ? ESCAPE '\\'
+          OR EXISTS (SELECT 1 FROM transactions child WHERE child.parent_tx_id = t.id AND child.note LIKE ? ESCAPE '\\'))`,
       );
       params.push(pattern, pattern, pattern);
     }
@@ -764,9 +819,10 @@ export class TransactionsService {
       dst_on_budget: number | null;
     }>;
 
+    const transferExpenseEnabled = isTransferExpenseEnabled(this.db);
     const totals = { income: 0, expenses: 0 };
     for (const r of summaryRows) {
-      accumulateLedgerFlow(r, totals);
+      accumulateLedgerFlow(r, totals, transferExpenseEnabled);
     }
 
     const pageConditions = [...conditions];
@@ -803,7 +859,7 @@ export class TransactionsService {
 
     const hasMore = pageRows.length > query.limit;
     const slice = hasMore ? pageRows.slice(0, query.limit) : pageRows;
-    const items = this.hydrateTransactions(slice);
+    const items = this.hydrateTransactions(slice, transferExpenseEnabled);
     const last = items[items.length - 1];
     const nextCursor =
       hasMore && last !== undefined
@@ -847,18 +903,19 @@ export class TransactionsService {
       dst_on_budget: number | null;
     }>;
 
+    const transferExpenseEnabled = isTransferExpenseEnabled(this.db);
     const byDay = new Map<string, { income: number; expenses: number; count: number }>();
     const monthTotals = { income: 0, expenses: 0 };
 
     for (const row of rows) {
-      accumulateLedgerFlow(row, monthTotals);
+      accumulateLedgerFlow(row, monthTotals, transferExpenseEnabled);
       let dayEntry = byDay.get(row.tx_date);
       if (dayEntry === undefined) {
         dayEntry = { income: 0, expenses: 0, count: 0 };
         byDay.set(row.tx_date, dayEntry);
       }
       dayEntry.count += 1;
-      accumulateLedgerFlow(row, dayEntry);
+      accumulateLedgerFlow(row, dayEntry, transferExpenseEnabled);
     }
 
     const days: CalendarDayAggregate[] = Array.from(byDay.entries()).map(([date, agg]) => ({
@@ -906,17 +963,18 @@ export class TransactionsService {
       dst_on_budget: number | null;
     }>;
 
+    const transferExpenseEnabled = isTransferExpenseEnabled(this.db);
     const byDate = new Map<string, { income: number; expenses: number }>();
     const yearTotals = { income: 0, expenses: 0 };
 
     for (const row of rows) {
-      accumulateLedgerFlow(row, yearTotals);
+      accumulateLedgerFlow(row, yearTotals, transferExpenseEnabled);
       let dayBucket = byDate.get(row.tx_date);
       if (dayBucket === undefined) {
         dayBucket = { income: 0, expenses: 0 };
         byDate.set(row.tx_date, dayBucket);
       }
-      accumulateLedgerFlow(row, dayBucket);
+      accumulateLedgerFlow(row, dayBucket, transferExpenseEnabled);
     }
 
     const months: MonthlySummaryItem[] = [];
@@ -1016,7 +1074,8 @@ export class TransactionsService {
   ): void {
     if (args.type === 'transfer') {
       const dstOnBudget = args.dstOnBudget ?? true;
-      const transferKind = classifyTransfer(args.srcOnBudget, dstOnBudget);
+      const transferExpenseEnabled = isTransferExpenseEnabled(conn);
+      const transferKind = classifyTransfer(args.srcOnBudget, dstOnBudget, transferExpenseEnabled);
       if (transferKind === 'outflow') {
         if (args.categoryId === null) {
           throw new DomainError(
@@ -1033,15 +1092,23 @@ export class TransactionsService {
             400,
           );
         }
-      } else if (args.categoryId !== null) {
-        const cat = this.requireCategory(conn, args.categoryId);
-        if (transferKind === 'inflow' && cat.type !== 'income') {
-          throw new DomainError(
-            'CATEGORY_TYPE_MISMATCH',
-            'Off-budget to on-budget transfer category must be an income category',
-            400,
-          );
+      } else if (transferKind === 'inflow') {
+        if (args.categoryId !== null) {
+          const cat = this.requireCategory(conn, args.categoryId);
+          if (cat.type !== 'income') {
+            throw new DomainError(
+              'CATEGORY_TYPE_MISMATCH',
+              'Off-budget to on-budget transfer category must be an income category',
+              400,
+            );
+          }
         }
+      } else if (args.categoryId !== null) {
+        throw new DomainError(
+          'CATEGORY_NOT_ALLOWED',
+          'Internal and off-budget transfers cannot have a category',
+          400,
+        );
       }
       return;
     }
@@ -1145,7 +1212,10 @@ export class TransactionsService {
     }
   }
 
-  private hydrateTransactions(rows: readonly TransactionDbRow[]): TransactionDto[] {
+  private hydrateTransactions(
+    rows: readonly TransactionDbRow[],
+    transferExpenseEnabled: boolean,
+  ): TransactionDto[] {
     if (rows.length === 0) {
       return [];
     }
@@ -1209,7 +1279,11 @@ export class TransactionsService {
       type: row.type,
       transferKind:
         row.type === 'transfer'
-          ? classifyTransfer(row.src_on_budget === 1, row.dst_on_budget === 1)
+          ? classifyTransfer(
+              row.src_on_budget === 1,
+              row.dst_on_budget === 1,
+              transferExpenseEnabled,
+            )
           : null,
       occurredAt: row.occurred_at,
       txDate: row.tx_date,

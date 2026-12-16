@@ -29,7 +29,7 @@ async function dispatchGet(routePath: string): Promise<{ status: number; byteLen
     const req = new IncomingMessage(new Socket());
     req.method = 'GET';
     req.url = routePath;
-    req.headers = {};
+    req.headers = { host: '127.0.0.1:3000' };
 
     const res = new ServerResponse(req);
     let byteLength = 0;

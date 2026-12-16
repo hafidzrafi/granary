@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_RECORD_RUPIAH,
   bulkTransactionActionSchema,
   createAccountSchema,
   createScheduleSchema,
   createTransactionSchema,
   formatValidationError,
   moveMoneySchema,
+  reorderAccountsSchema,
+  transactionQuerySchema,
   updateSettingsSchema,
 } from '../src/contracts.js';
 
@@ -126,5 +129,67 @@ describe('Zod 4 shared contracts', () => {
         runwayBurnMode: 'assigned_burn',
       }).success,
     ).toBe(true);
+  });
+
+  it('coerces numeric query strings for minAmount/maxAmount and enforces caps and MAX_RECORD_RUPIAH', () => {
+    const queryOk = transactionQuerySchema.safeParse({
+      minAmount: '50000',
+      maxAmount: '250000',
+      limit: '25',
+    });
+    expect(queryOk.success).toBe(true);
+    if (queryOk.success) {
+      expect(queryOk.data.minAmount).toBe(50_000);
+      expect(queryOk.data.maxAmount).toBe(250_000);
+      expect(queryOk.data.limit).toBe(25);
+    }
+
+    expect(transactionQuerySchema.safeParse({ minAmount: '12.5' }).success).toBe(false);
+    expect(transactionQuerySchema.safeParse({ maxAmount: '-1' }).success).toBe(false);
+    expect(transactionQuerySchema.safeParse({ minAmount: '' }).success).toBe(true);
+
+    // Ceiling enforcement
+    expect(
+      createTransactionSchema.safeParse({
+        type: 'expense',
+        txDate: '2026-12-15',
+        accountId: ACC_1,
+        categoryId: CAT_1,
+        amount: MAX_RECORD_RUPIAH + 1,
+      }).success,
+    ).toBe(false);
+
+    // Array max caps
+    const tooManyIds = Array.from({ length: 501 }, () => ACC_1);
+    expect(
+      bulkTransactionActionSchema.safeParse({ action: 'delete', ids: tooManyIds }).success,
+    ).toBe(false);
+    expect(reorderAccountsSchema.safeParse({ orderedIds: tooManyIds }).success).toBe(false);
+
+    const tooManyTags = Array.from({ length: 51 }, (_, i) => `tag-${String(i)}`);
+    expect(
+      createTransactionSchema.safeParse({
+        type: 'expense',
+        txDate: '2026-12-15',
+        accountId: ACC_1,
+        categoryId: CAT_1,
+        amount: 10_000,
+        tags: tooManyTags,
+      }).success,
+    ).toBe(false);
+
+    const tooManySplits = Array.from({ length: 101 }, () => ({
+      categoryId: CAT_1,
+      amount: 1_000,
+    }));
+    expect(
+      createTransactionSchema.safeParse({
+        type: 'expense',
+        txDate: '2026-12-15',
+        accountId: ACC_1,
+        amount: 101_000,
+        splits: tooManySplits,
+      }).success,
+    ).toBe(false);
   });
 });

@@ -67,6 +67,8 @@ interface AnchorTxRow {
   readonly created_at: string;
 }
 
+const MAX_SCHEDULE_OCCURRENCES_PER_RUN = 1_000;
+
 const MONTHLY_OR_LONGER_CADENCES: ReadonlySet<ScheduleCadence> = new Set([
   'every_month',
   'every_2_months',
@@ -177,8 +179,13 @@ export function runDueSchedules(
 
     const generatedTransactionIds: string[] = [];
     const processedScheduleIds: string[] = [];
+    let processedOccurrences = 0;
 
     for (const schedule of dueSchedules) {
+      if (processedOccurrences >= MAX_SCHEDULE_OCCURRENCES_PER_RUN) {
+        break;
+      }
+
       if (schedule.end_date !== null && schedule.next_run_date > schedule.end_date) {
         updateScheduleStmt.run(schedule.next_run_date, 0, now, schedule.id);
         processedScheduleIds.push(schedule.id);
@@ -190,7 +197,8 @@ export function runDueSchedules(
 
       while (
         cursorDate <= validUpToDate &&
-        (schedule.end_date === null || cursorDate <= schedule.end_date)
+        (schedule.end_date === null || cursorDate <= schedule.end_date) &&
+        processedOccurrences < MAX_SCHEDULE_OCCURRENCES_PER_RUN
       ) {
         const duplicate = existingTxStmt.get(schedule.id, cursorDate) as unknown as
           | { id: string }
@@ -216,6 +224,8 @@ export function runDueSchedules(
           );
           generatedTransactionIds.push(txId);
         }
+
+        processedOccurrences += 1;
 
         const nextDate = nextCadenceDate(cursorDate, schedule.cadence, anchorDay);
         if (nextDate <= cursorDate) {
@@ -244,7 +254,7 @@ export function runDueSchedules(
 }
 
 /**
- * Manages recurring transaction schedules across the 13 supported Realbyte cadences.
+ * Manages recurring transaction schedules across the 13 supported Granary cadences.
  */
 export class SchedulesService {
   private readonly db: Database;

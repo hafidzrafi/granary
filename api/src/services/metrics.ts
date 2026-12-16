@@ -224,7 +224,8 @@ export function computeAgeOfMoney(db: Database, asOfDate?: string): number | nul
       `SELECT tx_date, type, account_id, to_account_id, SUM(amount), SUM(fee_amount)
        FROM transactions
        WHERE is_split_parent = 0 AND tx_date < ?
-       GROUP BY tx_date, type, account_id, to_account_id`,
+       GROUP BY tx_date, type, account_id, to_account_id
+       ORDER BY tx_date ASC`,
     );
     prefixStmt.setReturnArrays(true);
     const prefixRows = prefixStmt.all(tailStartDate) as unknown as DailyFlowArrayRow[];

@@ -20,6 +20,8 @@ import {
 import type { Database } from 'node:sqlite';
 import { SYSTEM_TRANSFER_FEE_CATEGORY_ID } from '../db/seed.js';
 import { DomainError } from './budget.js';
+import { isTransferExpenseEnabled } from './settings.js';
+import { classifyTransfer } from './transactions.js';
 
 export { DomainError };
 
@@ -370,6 +372,7 @@ function aggregateWindowCashflow(
   expenseBuckets: Map<string, CategoryAccumulator>;
 } {
   const categoryMap = loadCategoryMap(db);
+  const transferExpenseEnabled = isTransferExpenseEnabled(db);
   const rows = db
     .prepare(
       `SELECT
@@ -405,7 +408,12 @@ function aggregateWindowCashflow(
     }
 
     // 4-case Transfer-Expense matrix + fee_amount
-    if (row.src_on_budget === 1 && row.dst_on_budget === 1) {
+    const kind = classifyTransfer(
+      row.src_on_budget === 1,
+      row.dst_on_budget === 1,
+      transferExpenseEnabled,
+    );
+    if (kind === 'internal') {
       if (row.fee_amount > 0) {
         totalExpense = assertSafeRupiah(totalExpense + row.fee_amount);
         addDistributionEntry(
@@ -415,7 +423,7 @@ function aggregateWindowCashflow(
           row.fee_amount,
         );
       }
-    } else if (row.src_on_budget === 1 && row.dst_on_budget === 0) {
+    } else if (kind === 'outflow') {
       totalExpense = assertSafeRupiah(totalExpense + row.amount);
       addDistributionEntry(expenseBuckets, categoryMap, row.category_id, row.amount);
       if (row.fee_amount > 0) {
@@ -427,7 +435,7 @@ function aggregateWindowCashflow(
           row.fee_amount,
         );
       }
-    } else if (row.src_on_budget === 0 && row.dst_on_budget === 1) {
+    } else if (kind === 'inflow') {
       totalIncome = assertSafeRupiah(totalIncome + row.amount);
       addDistributionEntry(incomeBuckets, categoryMap, row.category_id, row.amount);
     }
@@ -649,6 +657,7 @@ export function getCategoryDrillDown(
 
   const isTransferFeeCategory =
     category.id === SYSTEM_TRANSFER_FEE_CATEGORY_ID && filterSubcategoryId === null;
+  const transferExpenseEnabled = isTransferExpenseEnabled(db);
 
   for (const row of rows) {
     if (row.type === 'income' || row.type === 'expense') {
@@ -659,18 +668,23 @@ export function getCategoryDrillDown(
     }
 
     // Transfer rules
-    if (row.src_on_budget === 1 && row.dst_on_budget === 0) {
+    const kind = classifyTransfer(
+      row.src_on_budget === 1,
+      row.dst_on_budget === 1,
+      transferExpenseEnabled,
+    );
+    if (kind === 'outflow') {
       if (category.type === 'expense' && matchesCategory(row.category_id, row.category_parent_id)) {
         recordMatch(row, row.amount, false);
       }
       if (isTransferFeeCategory && row.fee_amount > 0) {
         recordMatch(row, row.fee_amount, true);
       }
-    } else if (row.src_on_budget === 1 && row.dst_on_budget === 1) {
+    } else if (kind === 'internal') {
       if (isTransferFeeCategory && row.fee_amount > 0) {
         recordMatch(row, row.fee_amount, true);
       }
-    } else if (row.src_on_budget === 0 && row.dst_on_budget === 1) {
+    } else if (kind === 'inflow') {
       if (category.type === 'income' && matchesCategory(row.category_id, row.category_parent_id)) {
         recordMatch(row, row.amount, false);
       }

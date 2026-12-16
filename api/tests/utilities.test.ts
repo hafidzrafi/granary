@@ -1,8 +1,8 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
-import { SCHEDULE_CADENCES, type Rupiah } from '@granary/shared';
+import { Readable } from 'node:stream';
+import { MAX_RECORD_RUPIAH, SCHEDULE_CADENCES, type Rupiah } from '@granary/shared';
 import ExcelJS from 'exceljs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDatabase, type Database } from '../src/db/connection.js';
@@ -10,7 +10,7 @@ import { migrateDatabase } from '../src/db/migrate.js';
 import { DEFAULT_ACCOUNT_GROUPS, DEFAULT_CATEGORIES, seedDefaults } from '../src/db/seed.js';
 import { BackupService } from '../src/services/backup.js';
 import { BookmarksService } from '../src/services/bookmarks.js';
-import { ExcelService } from '../src/services/excel.js';
+import { ExcelService, MAX_EXCEL_BYTES } from '../src/services/excel.js';
 import { NotesService } from '../src/services/notes.js';
 import { SchedulesService, runDueSchedules } from '../src/services/schedules.js';
 import { DomainError, SettingsService } from '../src/services/settings.js';
@@ -452,6 +452,92 @@ describe('SchedulesService & idempotent runDueSchedules', () => {
       cleanup();
     }
   });
+
+  it('caps runDueSchedules at 1000 occurrences per run and enforces 4-case transfer validation on bookmarks and schedules', () => {
+    const { db, cleanup } = createTestDb();
+    try {
+      const schedules = new SchedulesService(db);
+      const bookmarks = new BookmarksService(db);
+      const bankId = insertAccount(db, {
+        name: 'Bank',
+        groupId: groupByName('Bank').id,
+        isOnBudget: true,
+      });
+      const cashId = insertAccount(db, { name: 'Cash', isOnBudget: true });
+      const savingsId = insertAccount(db, {
+        name: 'Savings',
+        groupId: groupByName('Savings').id,
+        isOnBudget: false,
+      });
+      const foodId = categoryByName('Food').id;
+      const salaryId = categoryByName('Salary').id;
+
+      // Off -> On transfer bookmark accepts income category, rejects expense category
+      const inflowBm = bookmarks.create({
+        name: 'Savings Withdrawal',
+        type: 'transfer',
+        accountId: savingsId,
+        toAccountId: bankId,
+        categoryId: salaryId,
+        amount: 500_000,
+        feeAmount: 2_500,
+        note: 'Transfer in',
+        description: '',
+      });
+      expect(inflowBm.categoryId).toBe(salaryId);
+
+      expect(() =>
+        bookmarks.create({
+          name: 'Bad Inflow Cat',
+          type: 'transfer',
+          accountId: savingsId,
+          toAccountId: bankId,
+          categoryId: foodId,
+          amount: 500_000,
+          feeAmount: 0,
+          note: '',
+          description: '',
+        }),
+      ).toThrow(DomainError);
+
+      // On -> On internal transfer rejects any category
+      expect(() =>
+        bookmarks.create({
+          name: 'Bad Internal Cat',
+          type: 'transfer',
+          accountId: bankId,
+          toAccountId: cashId,
+          categoryId: foodId,
+          amount: 100_000,
+          feeAmount: 0,
+          note: '',
+          description: '',
+        }),
+      ).toThrow(DomainError);
+
+      // Daily schedule spanning > 1000 days caps at 1000 per run
+      const daily = schedules.create({
+        type: 'expense',
+        cadence: 'every_day',
+        nextRunDate: '2020-01-01',
+        accountId: cashId,
+        categoryId: foodId,
+        amount: 10_000,
+        feeAmount: 0,
+        note: 'Daily cap test',
+        description: '',
+        isActive: true,
+      });
+
+      const firstBatch = runDueSchedules(db, '2026-12-31');
+      expect(firstBatch.generatedCount).toBe(1_000);
+      const afterFirst = schedules.getById(daily.id);
+      expect(afterFirst.isActive).toBe(true);
+      expect(afterFirst.nextRunDate <= '2026-12-31').toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
 });
 
 describe('ExcelService export & import round-trip', () => {
@@ -597,6 +683,179 @@ describe('ExcelService export & import round-trip', () => {
       expect(
         (target.db.prepare('SELECT COUNT(*) AS cnt FROM transactions').get() as { cnt: number }).cnt,
       ).toBe(5);
+    } finally {
+      source.cleanup();
+      target.cleanup();
+    }
+  });
+
+  it('neutralizes formula injection on export, unescapes on import, round-trips off->on inflow transfers, and enforces Excel security limits', async () => {
+    const source = createTestDb();
+    const target = createTestDb();
+
+    try {
+      const bankId = insertAccount(source.db, {
+        name: 'Bank',
+        groupId: groupByName('Bank').id,
+        isOnBudget: true,
+      });
+      const savingsId = insertAccount(source.db, {
+        name: 'Savings',
+        groupId: groupByName('Savings').id,
+        isOnBudget: false,
+      });
+      const salaryId = categoryByName('Salary').id;
+      const foodId = categoryByName('Food').id;
+
+      insertAccount(target.db, {
+        name: 'Bank',
+        groupId: groupByName('Bank').id,
+        isOnBudget: true,
+      });
+      insertAccount(target.db, {
+        name: 'Savings',
+        groupId: groupByName('Savings').id,
+        isOnBudget: false,
+      });
+
+      const now = '2026-12-10T03:00:00.000Z';
+      const formulaTxId = crypto.randomUUID();
+      source.db
+        .prepare(
+          `INSERT INTO transactions (id, parent_tx_id, is_split_parent, type, occurred_at, tx_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, schedule_id, created_at, updated_at)
+           VALUES (?, NULL, 0, 'expense', ?, '2026-12-10', ?, NULL, ?, 50000, 0, '=CMD|" /C calc"!A0', '+SUM(1,2)', NULL, ?, ?)`,
+        )
+        .run(formulaTxId, now, bankId, foodId, now, now);
+
+      const tagId = crypto.randomUUID();
+      source.db.prepare('INSERT INTO tags (id, name) VALUES (?, ?)').run(tagId, '@urgent');
+      source.db
+        .prepare('INSERT INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)')
+        .run(formulaTxId, tagId);
+
+      // Off -> On transfer with fee + income category
+      source.db
+        .prepare(
+          `INSERT INTO transactions (id, parent_tx_id, is_split_parent, type, occurred_at, tx_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, schedule_id, created_at, updated_at)
+           VALUES (?, NULL, 0, 'transfer', ?, '2026-12-11', ?, ?, ?, 400000, 3500, '-rebalance', ' @memo', NULL, ?, ?)`,
+        )
+        .run(crypto.randomUUID(), now, savingsId, bankId, salaryId, now, now);
+
+      const sourceExcel = new ExcelService(source.db);
+      const exported = await sourceExcel.exportWorkbookBuffer();
+
+      // Inspect raw exported cells to prove formula payloads are neutralized with a leading '
+      const inspectWb = new ExcelJS.Workbook();
+      await inspectWb.xlsx.read(Readable.from(exported));
+      const sheet = must(inspectWb.getWorksheet('Transactions'), 'Transactions sheet');
+      expect(sheet.getRow(2).getCell(10).value).toBe('\'=CMD|" /C calc"!A0');
+      expect(sheet.getRow(2).getCell(11).value).toBe("'+SUM(1,2)");
+      expect(sheet.getRow(2).getCell(12).value).toBe("'@urgent");
+      expect(sheet.getRow(3).getCell(10).value).toBe("'-rebalance");
+      expect(sheet.getRow(3).getCell(11).value).toBe("' @memo");
+
+      // Re-import into target DB: restores literal text and round-trips off->on income category + fee
+      const targetExcel = new ExcelService(target.db);
+      const imported = await targetExcel.importWorkbook(exported, { dryRun: false });
+      expect(imported.valid).toBe(true);
+      expect(imported.insertedCount).toBe(2);
+
+      const restoredRows = target.db
+        .prepare('SELECT type, category_id, amount, fee_amount, note, description FROM transactions ORDER BY tx_date ASC')
+        .all() as Array<{
+        type: string;
+        category_id: string | null;
+        amount: number;
+        fee_amount: number;
+        note: string;
+        description: string;
+      }>;
+      expect(restoredRows[0]).toEqual({
+        type: 'expense',
+        category_id: foodId,
+        amount: 50_000,
+        fee_amount: 0,
+        note: '=CMD|" /C calc"!A0',
+        description: '+SUM(1,2)',
+      });
+      expect(restoredRows[1]).toEqual({
+        type: 'transfer',
+        category_id: salaryId,
+        amount: 400_000,
+        fee_amount: 3_500,
+        note: '-rebalance',
+        description: '@memo',
+      });
+
+      const restoredTag = target.db
+        .prepare('SELECT name FROM tags WHERE name = ?')
+        .get('@urgent') as { name: string } | undefined;
+      expect(restoredTag?.name).toBe('@urgent');
+
+      // Security checks: invalid ZIP magic bytes, corrupt ZIP static error, > 10MB cap
+      await expect(
+        targetExcel.importWorkbook(Buffer.from('not a zip file', 'utf8'), { dryRun: true }),
+      ).rejects.toMatchObject({
+        code: 'INVALID_EXCEL_FILE',
+        statusCode: 400,
+      });
+
+      const corruptZip = Buffer.concat([
+        Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+        Buffer.from('corrupt-payload-bytes', 'utf8'),
+      ]);
+      await expect(targetExcel.importWorkbook(corruptZip, { dryRun: true })).rejects.toMatchObject({
+        code: 'INVALID_EXCEL_FILE',
+        message: 'Unable to parse Excel workbook',
+        statusCode: 400,
+      });
+
+      const oversizedBuf = Buffer.alloc(MAX_EXCEL_BYTES + 1, 0x50);
+      await expect(targetExcel.importWorkbook(oversizedBuf, { dryRun: true })).rejects.toMatchObject(
+        {
+          code: 'PAYLOAD_TOO_LARGE',
+          statusCode: 413,
+        },
+      );
+
+      // Dry-run enforces field length caps and split-group sumRupiah overflow
+      const capWb = new ExcelJS.Workbook();
+      const capWs = capWb.addWorksheet('Transactions');
+      capWs.addRow(['Date', 'Type', 'Account', 'To Account', 'Category', 'Amount', 'Note', 'Description', 'Tags', 'Split Group', 'Parent Note']);
+      capWs.addRow([
+        '2026-12-12',
+        'expense',
+        'Bank',
+        '',
+        'Food',
+        MAX_RECORD_RUPIAH,
+        'n'.repeat(501),
+        'd'.repeat(2001),
+        Array.from({ length: 51 }, (_, i) => `t${String(i)}`).join(', '),
+        'huge-split',
+        'p'.repeat(501),
+      ]);
+      capWs.addRow([
+        '2026-12-12',
+        'expense',
+        'Bank',
+        '',
+        'Food',
+        MAX_RECORD_RUPIAH,
+        'second',
+        '',
+        'x'.repeat(65),
+        'huge-split',
+        '',
+      ]);
+      const capBuf = Buffer.from(new Uint8Array(await capWb.xlsx.writeBuffer()));
+      const capPreview = await targetExcel.importWorkbook(capBuf, { dryRun: true });
+      expect(capPreview.valid).toBe(false);
+      expect(capPreview.errors.some((e) => e.field === 'Note')).toBe(true);
+      expect(capPreview.errors.some((e) => e.field === 'Description')).toBe(true);
+      expect(capPreview.errors.some((e) => e.field === 'Parent Note')).toBe(true);
+      expect(capPreview.errors.some((e) => e.field === 'Tags')).toBe(true);
+      expect(capPreview.errors.some((e) => e.field === 'Amount')).toBe(true);
     } finally {
       source.cleanup();
       target.cleanup();

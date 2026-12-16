@@ -14,6 +14,8 @@ import {
 import type { Database } from 'node:sqlite';
 import { SYSTEM_TRANSFER_FEE_CATEGORY_ID } from '../db/seed.js';
 import { withImmediateTx } from '../db/tx.js';
+import { isTransferExpenseEnabled } from './settings.js';
+import { classifyTransfer } from './transactions.js';
 
 /**
  * Domain error carrying a machine-readable code, HTTP status code, and optional details.
@@ -213,6 +215,7 @@ function adjustEnvelopeAssignedRow(
 export function computeBudgetSummary(db: Database, month: string): BudgetSummary {
   const targetMonth = assertValidMonth(month);
   const { endDate } = monthBounds(targetMonth);
+  const transferExpenseEnabled = isTransferExpenseEnabled(db);
 
   const onBudgetRows = db
     .prepare('SELECT id, initial_balance FROM accounts WHERE is_on_budget = 1')
@@ -316,7 +319,8 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
     }
 
     if (txType === 'transfer') {
-      if (srcOnBudget && dstOnBudget) {
+      const kind = classifyTransfer(srcOnBudget, dstOnBudget, transferExpenseEnabled);
+      if (kind === 'internal') {
         cashDelta = assertSafeRupiah(cashDelta - totalFee);
         if (totalFee > 0) {
           addToNestedMap(
@@ -326,7 +330,7 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
             -totalFee,
           );
         }
-      } else if (srcOnBudget && !dstOnBudget) {
+      } else if (kind === 'outflow') {
         cashDelta = assertSafeRupiah(cashDelta - totalAmount - totalFee);
         if (categoryType === 'expense' && topCategoryId !== null) {
           addToNestedMap(activityByMonth, txMonth, topCategoryId, -totalAmount);
@@ -343,7 +347,7 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
             -totalFee,
           );
         }
-      } else if (!srcOnBudget && dstOnBudget) {
+      } else if (kind === 'inflow') {
         cashDelta = assertSafeRupiah(cashDelta + totalAmount);
         totalInflowsThrough = assertSafeRupiah(totalInflowsThrough + totalAmount);
       }

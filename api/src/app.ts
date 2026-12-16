@@ -25,6 +25,23 @@ export interface CreateAppOptions {
   readonly db: Database;
   readonly logger?: Logger;
   readonly webDistDir?: string;
+  readonly allowedHosts?: readonly string[] | RegExp;
+}
+
+const DEFAULT_ALLOWED_HOSTS = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+function isHostAllowed(
+  host: string | undefined,
+  allowedHosts: readonly string[] | RegExp,
+): boolean {
+  if (host === undefined || host.length === 0) {
+    return false;
+  }
+  if (allowedHosts instanceof RegExp) {
+    return allowedHosts.test(host);
+  }
+  const lower = host.toLowerCase();
+  return allowedHosts.some((entry) => entry.toLowerCase() === lower);
 }
 
 interface DomainLikeError {
@@ -53,6 +70,18 @@ function isJsonSyntaxError(err: unknown): boolean {
   return candidate['status'] === 400;
 }
 
+function isPayloadTooLargeError(err: unknown): boolean {
+  if (!(err instanceof Error)) {
+    return false;
+  }
+  const candidate = err as unknown as Record<string, unknown>;
+  return (
+    candidate['type'] === 'entity.too.large' ||
+    candidate['status'] === 413 ||
+    candidate['statusCode'] === 413
+  );
+}
+
 export function createDefaultLogger(): Logger {
   return pino({
     level: process.env['LOG_LEVEL'] ?? 'info',
@@ -67,9 +96,19 @@ export function createDefaultLogger(): Logger {
 export function createApp(options: CreateAppOptions): Express {
   const { db, webDistDir } = options;
   const logger = options.logger ?? createDefaultLogger();
+  const allowedHosts = options.allowedHosts ?? DEFAULT_ALLOWED_HOSTS;
   const app = express();
 
   app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    next();
+  });
+
   app.use((req, res, next) => {
     const startNs = process.hrtime.bigint();
     res.on('finish', () => {
@@ -87,7 +126,53 @@ export function createApp(options: CreateAppOptions): Express {
     next();
   });
 
-  app.use(express.json({ limit: '16mb' }));
+  app.use((req, res, next) => {
+    if (!isHostAllowed(req.headers.host, allowedHosts)) {
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN_HOST',
+          message: 'Forbidden Host header',
+        },
+      });
+      return;
+    }
+    next();
+  });
+
+  app.use('/api', (req, res, next) => {
+    const rawSecFetchSite = req.headers['sec-fetch-site'];
+    const secFetchSite =
+      typeof rawSecFetchSite === 'string' ? rawSecFetchSite.trim().toLowerCase() : undefined;
+    if (secFetchSite === 'cross-site') {
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN_ORIGIN',
+          message: 'Cross-site API requests are not allowed',
+        },
+      });
+      return;
+    }
+
+    const rawOrigin = req.headers.origin;
+    if (typeof rawOrigin === 'string' && rawOrigin.length > 0) {
+      const host = (req.headers.host ?? '').toLowerCase();
+      const normalizedOrigin = rawOrigin.toLowerCase();
+      if (normalizedOrigin !== `http://${host}` && normalizedOrigin !== `https://${host}`) {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN_ORIGIN',
+            message: 'Cross-origin API requests are not allowed',
+          },
+        });
+        return;
+      }
+    }
+
+    next();
+  });
+
+  app.use(/^(?!\/api\/v1\/import\/excel\/?$).*/, express.json({ limit: '1mb' }));
+  app.post('/api/v1/import/excel', express.json({ limit: '15mb' }));
 
   app.get('/api/v1/health', (_req, res) => {
     const probe = db.prepare('SELECT 1 AS ok').get() as { ok: number } | undefined;
@@ -146,6 +231,16 @@ export function createApp(options: CreateAppOptions): Express {
           code: err.code,
           message: err.message,
           ...(err.details !== undefined ? { details: err.details } : {}),
+        },
+      });
+      return;
+    }
+
+    if (isPayloadTooLargeError(err)) {
+      res.status(413).json({
+        error: {
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Request body exceeds maximum allowed size',
         },
       });
       return;

@@ -15,6 +15,7 @@ import {
   setEnvelopeAssigned,
   upsertBudgetTarget,
 } from '../src/services/budget.js';
+import { SettingsService } from '../src/services/settings.js';
 
 const GROUP_BANK = '10000000-0000-4000-8000-000000000002';
 const GROUP_SAVINGS = '10000000-0000-4000-8000-000000000004';
@@ -425,6 +426,70 @@ describe('BudgetService (YNAB zero-based engine & targets)', () => {
       expect(() => {
         deleteBudgetTarget(db, CAT_FOOD, '2026-12');
       }).toThrow(DomainError);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('classifies all transfers as internal when transferExpenseEnabled is false and preserves inflow fee parity', () => {
+    const db = setupDb();
+    try {
+      const settings = new SettingsService(db);
+      const bankId = insertAccount(db, {
+        name: 'BCA',
+        groupId: GROUP_BANK,
+        initialBalance: 2_000_000,
+        isOnBudget: true,
+      });
+      const savingsId = insertAccount(db, {
+        name: 'Savings',
+        groupId: GROUP_SAVINGS,
+        initialBalance: 5_000_000,
+        isOnBudget: false,
+      });
+
+      // Off -> On transfer with fee + income category
+      insertTx(db, {
+        type: 'transfer',
+        txDate: '2026-12-05',
+        accountId: savingsId,
+        toAccountId: bankId,
+        categoryId: CAT_SALARY,
+        amount: 400_000,
+        feeAmount: 3_500,
+      });
+      // On -> Off transfer with expense category + fee
+      insertTx(db, {
+        type: 'transfer',
+        txDate: '2026-12-06',
+        accountId: bankId,
+        toAccountId: savingsId,
+        categoryId: CAT_HOUSEHOLD,
+        amount: 600_000,
+        feeAmount: 2_500,
+      });
+
+      // Enabled (default): inflow +400k (no inflow fee expense), outflow -600k household & -2.5k fee
+      const enabled = computeBudgetSummary(db, '2026-12');
+      expect(enabled.onBudgetCash).toBe(1_797_500);
+      expect(enabled.readyToAssign).toBe(2_400_000);
+      expect(enabled.envelopes.find((e) => e.categoryId === CAT_HOUSEHOLD)?.activity).toBe(-600_000);
+      expect(
+        enabled.envelopes.find((e) => e.categoryId === SYSTEM_TRANSFER_FEE_CATEGORY_ID)?.activity,
+      ).toBe(-2_500);
+
+      // Disabled: all transfers classified as internal -> principal neutral, fees only (-6_000)
+      settings.updateSettings({ transferExpenseEnabled: false });
+      const disabled = computeBudgetSummary(db, '2026-12');
+      expect(disabled.readyToAssign).toBe(2_000_000);
+      expect(disabled.envelopes.find((e) => e.categoryId === CAT_HOUSEHOLD)?.activity).toBe(0);
+      expect(
+        disabled.envelopes.find((e) => e.categoryId === SYSTEM_TRANSFER_FEE_CATEGORY_ID)?.activity,
+      ).toBe(-6_000);
+      const posAvail = disabled.envelopes.reduce((s, e) => s + Math.max(0, e.available), 0);
+      expect(disabled.readyToAssign + posAvail - disabled.totalOverspending).toBe(
+        disabled.onBudgetCash,
+      );
     } finally {
       db.close();
     }

@@ -31,14 +31,22 @@ function groupByName(name: string): string {
 async function dispatchRaw(
   method: string,
   routePath: string,
-  options: { headers?: Record<string, string>; body?: Buffer } = {},
-): Promise<{ status: number; body: Buffer }> {
+  options: {
+    headers?: Record<string, string>;
+    body?: Buffer;
+    omitHost?: boolean;
+    targetApp?: Express;
+  } = {},
+): Promise<{ status: number; headers: Record<string, string | number | string[] | undefined>; body: Buffer }> {
   return await new Promise((resolve, reject) => {
     const socket = new Socket();
     const req = new IncomingMessage(socket);
     req.method = method;
     req.url = routePath;
-    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    const headers: Record<string, string> = {
+      ...(options.omitHost === true ? {} : { host: '127.0.0.1:3000' }),
+      ...(options.headers ?? {}),
+    };
     if (options.body !== undefined) {
       headers['content-length'] = String(options.body.byteLength);
     }
@@ -55,7 +63,7 @@ async function dispatchRaw(
       finished = true;
       res.emit('finish');
       res.emit('close');
-      resolve({ status: res.statusCode, body: Buffer.concat(chunks) });
+      resolve({ status: res.statusCode, headers: res.getHeaders(), body: Buffer.concat(chunks) });
     };
 
     const appendChunk = (chunk: unknown): void => {
@@ -98,7 +106,7 @@ async function dispatchRaw(
     }
     req.push(null);
 
-    const listener = app as unknown as RequestListener;
+    const listener = (options.targetApp ?? app) as unknown as RequestListener;
     listener(req, res);
   });
 }
@@ -373,5 +381,229 @@ describe('HTTP REST API (/api/v1)', () => {
     } finally {
       restored.close();
     }
+  });
+
+  it('enforces localhost Host allowlist, Origin/Sec-Fetch-Site checks, security headers, malformed JSON, and body size limits', async () => {
+    // Valid loopback hosts & baseline security headers
+    for (const validHost of ['127.0.0.1:3000', 'localhost:5173', '[::1]:3000']) {
+      const ok = await dispatchRaw('GET', '/api/v1/health', {
+        headers: {
+          host: validHost,
+          origin: `http://${validHost}`,
+          'sec-fetch-site': 'same-origin',
+        },
+      });
+      expect(ok.status).toBe(200);
+      expect(ok.headers['x-content-type-options']).toBe('nosniff');
+      expect(ok.headers['x-frame-options']).toBe('DENY');
+      expect(ok.headers['referrer-policy']).toBe('no-referrer');
+      expect(ok.headers['cross-origin-resource-policy']).toBe('same-origin');
+      expect(ok.headers['content-security-policy']).toBe("frame-ancestors 'none'");
+      expect(ok.headers['x-powered-by']).toBeUndefined();
+    }
+
+    // DNS rebinding Host rejected with 403 FORBIDDEN_HOST
+    const badHost = await dispatchRaw('GET', '/api/v1/health', {
+      headers: { host: 'evil.attacker.example:3000' },
+    });
+    expect(badHost.status).toBe(403);
+    expect((JSON.parse(badHost.body.toString('utf8')) as { error: { code: string } }).error.code).toBe(
+      'FORBIDDEN_HOST',
+    );
+    expect(badHost.headers['x-content-type-options']).toBe('nosniff');
+
+    // Missing Host rejected with 403 FORBIDDEN_HOST
+    const missingHost = await dispatchRaw('GET', '/api/v1/health', { omitHost: true });
+    expect(missingHost.status).toBe(403);
+    expect(
+      (JSON.parse(missingHost.body.toString('utf8')) as { error: { code: string } }).error.code,
+    ).toBe('FORBIDDEN_HOST');
+
+    // Configurable allowedHosts option
+    const customApp = createApp({
+      db,
+      logger: pino({ level: 'silent' }),
+      allowedHosts: ['granary.local:8080'],
+    });
+    const customAllowed = await dispatchRaw('GET', '/api/v1/health', {
+      headers: { host: 'granary.local:8080' },
+      targetApp: customApp,
+    });
+    expect(customAllowed.status).toBe(200);
+    const customDenied = await dispatchRaw('GET', '/api/v1/health', {
+      headers: { host: '127.0.0.1:3000' },
+      targetApp: customApp,
+    });
+    expect(customDenied.status).toBe(403);
+
+    // Cross-site Sec-Fetch-Site rejected with 403 FORBIDDEN_ORIGIN
+    const crossSite = await dispatchRaw('GET', '/api/v1/health', {
+      headers: { host: '127.0.0.1:3000', 'sec-fetch-site': 'cross-site' },
+    });
+    expect(crossSite.status).toBe(403);
+    expect(
+      (JSON.parse(crossSite.body.toString('utf8')) as { error: { code: string } }).error.code,
+    ).toBe('FORBIDDEN_ORIGIN');
+
+    // Mismatched Origin rejected with 403 FORBIDDEN_ORIGIN
+    const badOrigin = await dispatchRaw('POST', '/api/v1/notes', {
+      headers: {
+        host: '127.0.0.1:3000',
+        origin: 'https://evil.example',
+        'content-type': 'application/json',
+      },
+      body: Buffer.from('{}', 'utf8'),
+    });
+    expect(badOrigin.status).toBe(403);
+    expect(
+      (JSON.parse(badOrigin.body.toString('utf8')) as { error: { code: string } }).error.code,
+    ).toBe('FORBIDDEN_ORIGIN');
+
+    // Malformed JSON -> 400 INVALID_JSON
+    const malformed = await dispatchRaw('POST', '/api/v1/notes', {
+      headers: { 'content-type': 'application/json' },
+      body: Buffer.from('{"broken": ', 'utf8'),
+    });
+    expect(malformed.status).toBe(400);
+    expect(
+      (JSON.parse(malformed.body.toString('utf8')) as { error: { code: string } }).error.code,
+    ).toBe('INVALID_JSON');
+
+    // Global JSON limit (> 1MB) -> 413 PAYLOAD_TOO_LARGE
+    const oversizedJson = Buffer.from(JSON.stringify({ body: 'x'.repeat(1_200_000) }), 'utf8');
+    const tooBig = await dispatchRaw('POST', '/api/v1/notes', {
+      headers: { 'content-type': 'application/json' },
+      body: oversizedJson,
+    });
+    expect(tooBig.status).toBe(413);
+    expect(
+      (JSON.parse(tooBig.body.toString('utf8')) as { error: { code: string } }).error.code,
+    ).toBe('PAYLOAD_TOO_LARGE');
+
+    // Scoped /api/v1/import/excel allows > 1MB JSON payload (and enforces ZIP magic bytes)
+    const largeImportJson = Buffer.from(
+      JSON.stringify({
+        workbookBase64: Buffer.alloc(1_500_000, 0x41).toString('base64'),
+        dryRun: true,
+      }),
+      'utf8',
+    );
+    const largeImportRes = await dispatchRaw('POST', '/api/v1/import/excel', {
+      headers: { 'content-type': 'application/json' },
+      body: largeImportJson,
+    });
+    expect(largeImportRes.status).toBe(400);
+    expect(
+      (JSON.parse(largeImportRes.body.toString('utf8')) as { error: { code: string } }).error.code,
+    ).toBe('INVALID_EXCEL_FILE');
+
+    // Base64-decoded workbook exceeding 10MB rejected with 413 PAYLOAD_TOO_LARGE
+    const over10MbBase64 = Buffer.from(
+      JSON.stringify({
+        workbookBase64: Buffer.alloc(10 * 1024 * 1024 + 64, 0x50).toString('base64'),
+        dryRun: true,
+      }),
+      'utf8',
+    );
+    const over10MbRes = await dispatchRaw('POST', '/api/v1/import/excel', {
+      headers: { 'content-type': 'application/json' },
+      body: over10MbBase64,
+    });
+    expect(over10MbRes.status).toBe(413);
+    expect(
+      (JSON.parse(over10MbRes.body.toString('utf8')) as { error: { code: string } }).error.code,
+    ).toBe('PAYLOAD_TOO_LARGE');
+  });
+
+  it('enforces rollback on invalid moveMoney and PATCH split-sum, and returns 409 ACCOUNT_IN_USE / CATEGORY_IN_USE', async () => {
+    const bankRes = await apiJson('POST', '/api/v1/accounts', {
+      groupId: groupByName('Bank'),
+      name: 'BCA Lock',
+      initialBalance: 1_000_000,
+    });
+    const bankId = (bankRes.data as { id: string }).id;
+
+    const customCatRes = await apiJson('POST', '/api/v1/categories', {
+      type: 'expense',
+      name: 'Hobby',
+      icon: 'star',
+    });
+    expect(customCatRes.status).toBe(201);
+    const customCatId = (customCatRes.data as { id: string }).id;
+
+    const splitRes = await apiJson('POST', '/api/v1/transactions', {
+      type: 'expense',
+      txDate: '2026-12-10',
+      accountId: bankId,
+      amount: 150_000,
+      note: 'Original Split',
+      splits: [
+        { categoryId: FOOD_ID, amount: 100_000, note: 'Line A' },
+        { categoryId: customCatId, amount: 50_000, note: 'Line B' },
+      ],
+    });
+    expect(splitRes.status).toBe(201);
+    const splitId = (splitRes.data as { id: string }).id;
+
+    // Invalid PATCH split-sum rolls back leaving parent and both children intact
+    const badPatch = await apiJson('PATCH', `/api/v1/transactions/${splitId}`, {
+      amount: 200_000,
+      note: 'Should Rollback',
+      splits: [
+        { categoryId: FOOD_ID, amount: 100_000, note: 'New A' },
+        { categoryId: customCatId, amount: 60_000, note: 'New B' },
+      ],
+    });
+    expect(badPatch.status).toBe(400);
+
+    const afterPatch = await apiJson('GET', `/api/v1/transactions/${splitId}`);
+    expect(afterPatch.status).toBe(200);
+    const intact = afterPatch.data as {
+      amount: number;
+      note: string;
+      splits: Array<{ categoryId: string; amount: number; note: string }>;
+    };
+    expect(intact.amount).toBe(150_000);
+    expect(intact.note).toBe('Original Split');
+    expect(intact.splits.map((s) => [s.categoryId, s.amount, s.note])).toEqual([
+      [FOOD_ID, 100_000, 'Line A'],
+      [customCatId, 50_000, 'Line B'],
+    ]);
+
+    // Changing type on existing split parent without matching splits -> 400
+    const badTypePatch = await apiJson('PATCH', `/api/v1/transactions/${splitId}`, {
+      type: 'income',
+    });
+    expect(badTypePatch.status).toBe(400);
+    expect((badTypePatch.data as { error: { code: string } }).error.code).toBe(
+      'INVALID_SPLIT_TYPE_CHANGE',
+    );
+
+    // Invalid moveMoney rolls back cleanly
+    await apiJson('PUT', `/api/v1/budget/2026-12/envelopes/${FOOD_ID}`, {
+      assigned: 300_000,
+    });
+    const badMove = await apiJson('POST', '/api/v1/budget/2026-12/move', {
+      fromCategoryId: FOOD_ID,
+      toCategoryId: SHOPPING_ID,
+      amount: 500_000,
+    });
+    expect(badMove.status).toBe(400);
+    expect((badMove.data as { error: { code: string } }).error.code).toBe(
+      'INSUFFICIENT_ENVELOPE_FUNDS',
+    );
+    const budgetAfter = await apiJson('GET', '/api/v1/budget/2026-12');
+    const envelopes = (budgetAfter.data as { envelopes: Array<{ categoryId: string; assigned: number }> }).envelopes;
+    expect(envelopes.find((e) => e.categoryId === FOOD_ID)?.assigned).toBe(300_000);
+    expect(envelopes.find((e) => e.categoryId === SHOPPING_ID)?.assigned).toBe(0);
+
+    // 409 ACCOUNT_IN_USE and CATEGORY_IN_USE
+    const delAcc = await apiJson('DELETE', `/api/v1/accounts/${bankId}`);
+    expect(delAcc.status).toBe(409);
+    expect((delAcc.data as { error: { code: string } }).error.code).toBe('ACCOUNT_IN_USE');
+
+    const delCat = await apiJson('DELETE', `/api/v1/categories/${customCatId}`);
+    expect(delCat.status).toBe(409);
+    expect((delCat.data as { error: { code: string } }).error.code).toBe('CATEGORY_IN_USE');
   });
 });

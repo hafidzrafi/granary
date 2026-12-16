@@ -11,10 +11,15 @@ export const jakartaMonthSchema = z
   .string({ error: 'Month must be a string' })
   .refine(isValidJakartaMonth, { error: 'Month must be a valid YYYY-MM string' });
 
+export const MAX_RECORD_RUPIAH = 1_000_000_000_000_000;
+
 export const rupiahSchema = z
   .number({ error: 'Amount must be a number' })
   .int({ error: 'Amount must be an integer Rupiah value' })
-  .refine(Number.isSafeInteger, { error: 'Amount must be a safe integer Rupiah value' });
+  .refine(Number.isSafeInteger, { error: 'Amount must be a safe integer Rupiah value' })
+  .refine((n) => Math.abs(n) <= MAX_RECORD_RUPIAH, {
+    error: `Amount must be within ±${String(MAX_RECORD_RUPIAH)} Rupiah`,
+  });
 
 export const positiveRupiahSchema = rupiahSchema.refine((n) => n > 0, {
   error: 'Amount must be greater than 0',
@@ -99,7 +104,10 @@ export const updateAccountSchema = z.object({
 export type UpdateAccountInput = z.infer<typeof updateAccountSchema>;
 
 export const reorderAccountsSchema = z.object({
-  orderedIds: z.array(uuidSchema).min(1, { error: 'At least one account ID is required' }),
+  orderedIds: z
+    .array(uuidSchema)
+    .min(1, { error: 'At least one account ID is required' })
+    .max(500, { error: 'At most 500 account IDs are allowed' }),
 });
 export type ReorderAccountsInput = z.infer<typeof reorderAccountsSchema>;
 
@@ -172,6 +180,13 @@ function validateTransactionInvariants(
         message: 'Transfer transactions cannot be split',
       });
     }
+    if (!Number.isSafeInteger(data.amount + data.feeAmount)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['feeAmount'],
+        message: 'Combined amount and fee must remain a safe integer Rupiah value',
+      });
+    }
   } else {
     if (data.toAccountId !== undefined && data.toAccountId !== null) {
       ctx.addIssue({
@@ -223,62 +238,100 @@ export const createTransactionSchema = z
     feeAmount: nonNegativeRupiahSchema.default(0),
     note: z.string().max(500).default(''),
     description: z.string().max(2000).default(''),
-    tags: z.array(z.string().trim().min(1).max(64)).default([]),
+    tags: z
+      .array(z.string().trim().min(1).max(64))
+      .max(50, { error: 'At most 50 tags are allowed' })
+      .default([]),
     splits: z
       .array(splitLineInputSchema)
       .min(2, { error: 'Split transactions require at least 2 split lines' })
+      .max(100, { error: 'At most 100 split lines are allowed' })
       .optional(),
   })
   .superRefine(validateTransactionInvariants);
 export type CreateTransactionInput = z.infer<typeof createTransactionSchema>;
 
-export const updateTransactionSchema = z.object({
-  type: transactionTypeSchema.optional(),
-  occurredAt: z.iso.datetime({ error: 'occurredAt must be an ISO-8601 timestamp' }).optional(),
-  txDate: jakartaDateSchema.optional(),
-  accountId: uuidSchema.optional(),
-  toAccountId: uuidSchema.nullable().optional(),
-  categoryId: uuidSchema.nullable().optional(),
-  amount: positiveRupiahSchema.optional(),
-  feeAmount: nonNegativeRupiahSchema.optional(),
-  note: z.string().max(500).optional(),
-  description: z.string().max(2000).optional(),
-  tags: z.array(z.string().trim().min(1).max(64)).optional(),
-  splits: z
-    .array(splitLineInputSchema)
-    .min(2, { error: 'Split transactions require at least 2 split lines' })
-    .nullable()
-    .optional(),
-});
+export const updateTransactionSchema = z
+  .object({
+    type: transactionTypeSchema.optional(),
+    occurredAt: z.iso.datetime({ error: 'occurredAt must be an ISO-8601 timestamp' }).optional(),
+    txDate: jakartaDateSchema.optional(),
+    accountId: uuidSchema.optional(),
+    toAccountId: uuidSchema.nullable().optional(),
+    categoryId: uuidSchema.nullable().optional(),
+    amount: positiveRupiahSchema.optional(),
+    feeAmount: nonNegativeRupiahSchema.optional(),
+    note: z.string().max(500).optional(),
+    description: z.string().max(2000).optional(),
+    tags: z
+      .array(z.string().trim().min(1).max(64))
+      .max(50, { error: 'At most 50 tags are allowed' })
+      .optional(),
+    splits: z
+      .array(splitLineInputSchema)
+      .min(2, { error: 'Split transactions require at least 2 split lines' })
+      .max(100, { error: 'At most 100 split lines are allowed' })
+      .nullable()
+      .optional(),
+  })
+  .refine(
+    (d) =>
+      d.amount === undefined ||
+      d.feeAmount === undefined ||
+      Number.isSafeInteger(d.amount + d.feeAmount),
+    {
+      error: 'Combined amount and fee must remain a safe integer Rupiah value',
+      path: ['feeAmount'],
+    },
+  );
 export type UpdateTransactionInput = z.infer<typeof updateTransactionSchema>;
+
+const bulkIdsSchema = z
+  .array(uuidSchema)
+  .min(1, { error: 'At least one transaction ID is required' })
+  .max(500, { error: 'At most 500 transaction IDs are allowed per bulk action' });
 
 export const bulkTransactionActionSchema = z.discriminatedUnion('action', [
   z.object({
     action: z.literal('delete'),
-    ids: z.array(uuidSchema).min(1, { error: 'At least one transaction ID is required' }),
+    ids: bulkIdsSchema,
   }),
   z.object({
     action: z.literal('update_date'),
-    ids: z.array(uuidSchema).min(1, { error: 'At least one transaction ID is required' }),
+    ids: bulkIdsSchema,
     txDate: jakartaDateSchema,
   }),
   z.object({
     action: z.literal('update_category'),
-    ids: z.array(uuidSchema).min(1, { error: 'At least one transaction ID is required' }),
+    ids: bulkIdsSchema,
     categoryId: uuidSchema,
   }),
   z.object({
     action: z.literal('update_account'),
-    ids: z.array(uuidSchema).min(1, { error: 'At least one transaction ID is required' }),
+    ids: bulkIdsSchema,
     accountId: uuidSchema,
   }),
   z.object({
     action: z.literal('update_note'),
-    ids: z.array(uuidSchema).min(1, { error: 'At least one transaction ID is required' }),
+    ids: bulkIdsSchema,
     note: z.string().max(500),
   }),
 ]);
 export type BulkTransactionActionInput = z.infer<typeof bulkTransactionActionSchema>;
+
+const queryNonNegativeRupiahSchema = z.preprocess((val) => {
+  if (val === undefined || val === '') {
+    return undefined;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!/^-?\d+$/.test(trimmed)) {
+      return val;
+    }
+    return Number(trimmed);
+  }
+  return val;
+}, nonNegativeRupiahSchema.optional());
 
 export const transactionQuerySchema = z.object({
   from: jakartaDateSchema.optional(),
@@ -287,8 +340,8 @@ export const transactionQuerySchema = z.object({
   categoryId: uuidSchema.optional(),
   type: transactionTypeSchema.optional(),
   q: z.string().max(200).optional(),
-  minAmount: nonNegativeRupiahSchema.optional(),
-  maxAmount: nonNegativeRupiahSchema.optional(),
+  minAmount: queryNonNegativeRupiahSchema,
+  maxAmount: queryNonNegativeRupiahSchema,
   tag: z.string().max(64).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   cursor: z.string().optional(),
@@ -344,26 +397,41 @@ export const createScheduleSchema = z
       error: 'Transfer schedule requires distinct source and destination accounts',
       path: ['toAccountId'],
     },
-  );
+  )
+  .refine((d) => Number.isSafeInteger(d.amount + d.feeAmount), {
+    error: 'Combined amount and fee must remain a safe integer Rupiah value',
+    path: ['feeAmount'],
+  });
 export type CreateScheduleInput = z.infer<typeof createScheduleSchema>;
 
-export const updateScheduleSchema = z.object({
-  type: transactionTypeSchema.optional(),
-  cadence: scheduleCadenceSchema.optional(),
-  nextRunDate: jakartaDateSchema.optional(),
-  endDate: jakartaDateSchema.nullable().optional(),
-  accountId: uuidSchema.optional(),
-  toAccountId: uuidSchema.nullable().optional(),
-  categoryId: uuidSchema.nullable().optional(),
-  amount: positiveRupiahSchema.optional(),
-  feeAmount: nonNegativeRupiahSchema.optional(),
-  note: z.string().max(500).optional(),
-  description: z.string().max(2000).optional(),
-  isActive: z.boolean().optional(),
-});
+export const updateScheduleSchema = z
+  .object({
+    type: transactionTypeSchema.optional(),
+    cadence: scheduleCadenceSchema.optional(),
+    nextRunDate: jakartaDateSchema.optional(),
+    endDate: jakartaDateSchema.nullable().optional(),
+    accountId: uuidSchema.optional(),
+    toAccountId: uuidSchema.nullable().optional(),
+    categoryId: uuidSchema.nullable().optional(),
+    amount: positiveRupiahSchema.optional(),
+    feeAmount: nonNegativeRupiahSchema.optional(),
+    note: z.string().max(500).optional(),
+    description: z.string().max(2000).optional(),
+    isActive: z.boolean().optional(),
+  })
+  .refine(
+    (d) =>
+      d.amount === undefined ||
+      d.feeAmount === undefined ||
+      Number.isSafeInteger(d.amount + d.feeAmount),
+    {
+      error: 'Combined amount and fee must remain a safe integer Rupiah value',
+      path: ['feeAmount'],
+    },
+  );
 export type UpdateScheduleInput = z.infer<typeof updateScheduleSchema>;
 
-export const createBookmarkSchema = z.object({
+const bookmarkFieldsSchema = z.object({
   name: z.string().trim().min(1, { error: 'Bookmark name is required' }).max(80),
   type: transactionTypeSchema,
   accountId: uuidSchema,
@@ -374,11 +442,31 @@ export const createBookmarkSchema = z.object({
   note: z.string().max(500).default(''),
   description: z.string().max(2000).default(''),
 });
+
+export const createBookmarkSchema = bookmarkFieldsSchema.refine(
+  (d) => Number.isSafeInteger(d.amount + d.feeAmount),
+  {
+    error: 'Combined amount and fee must remain a safe integer Rupiah value',
+    path: ['feeAmount'],
+  },
+);
 export type CreateBookmarkInput = z.infer<typeof createBookmarkSchema>;
 
-export const updateBookmarkSchema = createBookmarkSchema.partial().extend({
-  sortOrder: z.number().int().optional(),
-});
+export const updateBookmarkSchema = bookmarkFieldsSchema
+  .partial()
+  .extend({
+    sortOrder: z.number().int().optional(),
+  })
+  .refine(
+    (d) =>
+      d.amount === undefined ||
+      d.feeAmount === undefined ||
+      Number.isSafeInteger(d.amount + d.feeAmount),
+    {
+      error: 'Combined amount and fee must remain a safe integer Rupiah value',
+      path: ['feeAmount'],
+    },
+  );
 export type UpdateBookmarkInput = z.infer<typeof updateBookmarkSchema>;
 
 export const createNoteSchema = z.object({

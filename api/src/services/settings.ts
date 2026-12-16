@@ -42,6 +42,20 @@ export function parseWithSchema<T>(schema: z.ZodType<T>, input: unknown): T {
   return result.data;
 }
 
+/**
+ * Reads whether Transfer-Expense classification is enabled in app_settings (defaults to true).
+ */
+export function isTransferExpenseEnabled(db: Database): boolean {
+  const row = db
+    .prepare("SELECT value FROM app_settings WHERE key = 'transfer_expense_enabled'")
+    .get() as { value: string } | undefined;
+  if (row === undefined) {
+    return true;
+  }
+  const normalized = row.value.trim().toLowerCase();
+  return normalized !== '0' && normalized !== 'false';
+}
+
 interface SettingRow {
   readonly key: string;
   readonly value: string;
