@@ -498,26 +498,36 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
             : {}),
         };
         await api.transactions.create(payload);
-
-        if (repeatCadence !== null && !splitEnabled) {
-          await api.schedules.create({
-            type,
-            cadence: repeatCadence,
-            nextRunDate: nextCadenceDate(txDate, repeatCadence),
-            endDate: repeatEndDate,
-            accountId,
-            toAccountId: type === 'transfer' ? toAccountId : null,
-            categoryId: effectiveCategoryId,
-            amount: finalAmount,
-            feeAmount: type === 'transfer' ? feeAmount : 0,
-            note: note.trim(),
-            description: description.trim(),
-            isActive: true,
-          });
-        }
-
         notifyMutation();
         onSaved?.();
+
+        if (repeatCadence !== null && !splitEnabled) {
+          try {
+            await api.schedules.create({
+              type,
+              cadence: repeatCadence,
+              nextRunDate: nextCadenceDate(txDate, repeatCadence),
+              endDate: repeatEndDate,
+              accountId,
+              toAccountId: type === 'transfer' ? toAccountId : null,
+              categoryId: effectiveCategoryId,
+              amount: finalAmount,
+              feeAmount: type === 'transfer' ? feeAmount : 0,
+              note: note.trim(),
+              description: description.trim(),
+              isActive: true,
+            });
+            notifyMutation();
+          } catch (scheduleErr: unknown) {
+            resetForm();
+            setFeedback({
+              kind: 'error',
+              text: `Entry saved, but repeat schedule failed: ${errorMessage(scheduleErr)}. Add it under More > Repeat Schedules.`,
+            });
+            return;
+          }
+        }
+
         if (variant === 'sheet') {
           closeEntry();
         } else {

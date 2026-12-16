@@ -132,7 +132,7 @@ export function TransScreen() {
           <div
             role="tablist"
             aria-label="Transactions views"
-            className="order-3 flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 md:order-2 md:w-auto md:pb-0"
+            className="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 md:order-2 md:w-auto md:gap-1.5 md:pb-0"
           >
             {SUB_TABS.map((tab) => {
               const active = tab.id === subTab;
@@ -146,7 +146,7 @@ export function TransScreen() {
                     setSubTab(tab.id);
                   }}
                   className={cx(
-                    'min-h-11 shrink-0 cursor-pointer rounded-full border-[1.5px] px-3 text-xs font-bold md:min-h-8',
+                    'min-h-11 shrink-0 cursor-pointer rounded-full border-[1.5px] px-2.5 text-xs font-bold md:min-h-8 md:px-3',
                     'transition-[border-color,background-color] duration-120 ease-out',
                     active
                       ? 'border-keyline bg-fill-warning text-ribbon-ink'

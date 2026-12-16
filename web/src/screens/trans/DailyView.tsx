@@ -91,7 +91,7 @@ function txLedgerDelta(tx: TransactionDto): number {
     case 'outflow':
       return -(tx.amount + tx.feeAmount);
     case 'inflow':
-      return tx.amount - tx.feeAmount;
+      return tx.amount;
     case 'off_budget':
     case null:
       return 0;
@@ -332,7 +332,7 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-5">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-24 md:px-5 md:pb-6">
         {state.status === 'loading' ? (
           <div className="flex flex-col gap-3 py-4 text-sm text-ink-muted" aria-live="polite">
             Loading transactions for {formatMonthLabel(month)}...

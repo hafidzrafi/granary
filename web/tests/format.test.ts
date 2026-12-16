@@ -3,6 +3,7 @@ import {
   RIBBON_NAMES,
   RIBBON_PALETTE_SIZE,
   deltaTone,
+  formatAgeOfMoney,
   formatDateTime,
   formatDayLabel,
   formatDelta,
@@ -64,9 +65,23 @@ describe('date labels', () => {
     expect(formatMonthLabel('2027-01')).toBe('Jan 2027');
   });
 
-  it('rejects malformed dates and months', () => {
+  it('rejects malformed dates, impossible calendar dates, and invalid months', () => {
     expect(() => formatDayLabel('15-12-2026')).toThrow(RangeError);
+    expect(() => formatDayLabel('2025-02-31')).toThrow(RangeError);
+    expect(() => formatDayLabel('2025-02-29')).toThrow(RangeError);
     expect(() => formatMonthLabel('2026-13')).toThrow(RangeError);
+  });
+
+  it('formats Age of Money with 1-decimal rounding and singular/plural units', () => {
+    expect(formatAgeOfMoney(null)).toBe('--');
+    expect(formatAgeOfMoney(null, true)).toBe('--');
+    expect(formatAgeOfMoney(1)).toBe('1 day');
+    expect(formatAgeOfMoney(1, true)).toBe('1 d');
+    expect(formatAgeOfMoney(0)).toBe('0 days');
+    expect(formatAgeOfMoney(13.3333333)).toBe('13.3 days');
+    expect(formatAgeOfMoney(13.3333333, true)).toBe('13.3 d');
+    expect(formatAgeOfMoney(12.04)).toBe('12 days');
+    expect(formatAgeOfMoney(60.8)).toBe('60.8 days');
   });
 
   it('renders ISO instants in Asia/Jakarta', () => {

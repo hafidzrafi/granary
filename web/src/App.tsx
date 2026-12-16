@@ -1,32 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppShell } from './components/layout/AppShell';
+import { EntryPanel } from './components/entry/EntryPanel';
+import { AppShell, useEntry } from './components/layout/AppShell';
 import { TABS, type TabId } from './components/layout/NavRail';
-import { Button } from './components/ui/Button';
-import { Card } from './components/ui/Card';
+import { ModalSheet } from './components/ui/ModalSheet';
 import { hydrateTheme } from './lib/theme';
+import { AccountsScreen } from './screens/accounts/AccountsScreen';
+import { BudgetScreen } from './screens/budget/BudgetScreen';
+import { MoreScreen } from './screens/more/MoreScreen';
+import { StatsScreen } from './screens/stats/StatsScreen';
 import { TransScreen } from './screens/trans/TransScreen';
 
 const PATH_TO_TAB = new Map<string, TabId>(TABS.map((tab) => [tab.path, tab.id]));
 const TAB_TO_PATH = new Map<TabId, string>(TABS.map((tab) => [tab.id, tab.path]));
-
-const PLACEHOLDERS: Record<Exclude<TabId, 'trans'>, { readonly title: string; readonly summary: string }> = {
-  stats: {
-    title: 'Stats',
-    summary: 'Cashflow breakdowns, category shares, and 8-month spending trends will appear here.',
-  },
-  accounts: {
-    title: 'Accounts',
-    summary: 'Asset and liability balances, net worth totals, and per-account ledgers will appear here.',
-  },
-  budget: {
-    title: 'Budget',
-    summary: 'Monthly zero-based envelopes, rollovers, and money moves will appear here.',
-  },
-  more: {
-    title: 'More',
-    summary: 'Categories, transfer rules, repeat schedules, bookmarks, and backups will appear here.',
-  },
-};
 
 function tabFromLocation(): TabId {
   if (typeof window === 'undefined') return 'trans';
@@ -34,34 +19,32 @@ function tabFromLocation(): TabId {
   return PATH_TO_TAB.get(normalized) ?? 'trans';
 }
 
-function PlaceholderView({
-  tab,
-  onOpenTrans,
-}: {
-  tab: Exclude<TabId, 'trans'>;
-  onOpenTrans: () => void;
-}) {
-  const def = TABS.find((item) => item.id === tab);
-  const Icon = def?.icon;
-  const copy = PLACEHOLDERS[tab];
+function ActiveWorkspace({ activeTab }: { activeTab: Exclude<TabId, 'trans'> }) {
+  const { request, openEntry, closeEntry } = useEntry();
+
+  const handleSelectTx = useCallback(
+    (transactionId: string) => {
+      openEntry({ mode: 'edit', transactionId });
+    },
+    [openEntry],
+  );
 
   return (
-    <div className="flex flex-1 items-center justify-center p-6">
-      <Card className="flex w-full max-w-md flex-col items-start gap-3 p-5">
-        <div className="flex items-center gap-2.5">
-          {Icon ? (
-            <span className="grid size-9 place-items-center rounded-control border-[1.5px] border-line-strong bg-elevated text-ink">
-              <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
-            </span>
-          ) : null}
-          <h1 className="font-display text-lg font-semibold text-ink">{copy.title}</h1>
-        </div>
-        <p className="text-sm text-ink-secondary">{copy.summary}</p>
-        <Button variant="outline" size="sm" onClick={onOpenTrans}>
-          Go to Trans.
-        </Button>
-      </Card>
-    </div>
+    <>
+      {activeTab === 'stats' ? <StatsScreen onSelectTx={handleSelectTx} /> : null}
+      {activeTab === 'accounts' ? <AccountsScreen onSelectTx={handleSelectTx} /> : null}
+      {activeTab === 'budget' ? <BudgetScreen /> : null}
+      {activeTab === 'more' ? <MoreScreen /> : null}
+
+      <ModalSheet
+        open={request !== null}
+        onClose={closeEntry}
+        title={request?.mode === 'edit' ? 'Edit Entry' : 'New Entry'}
+        placement="side"
+      >
+        {request !== null ? <EntryPanel variant="sheet" /> : null}
+      </ModalSheet>
+    </>
   );
 }
 
@@ -100,14 +83,7 @@ export function App() {
       onNavigate={navigate}
       renderTrans={() => <TransScreen />}
     >
-      {activeTab !== 'trans' ? (
-        <PlaceholderView
-          tab={activeTab}
-          onOpenTrans={() => {
-            navigate('trans');
-          }}
-        />
-      ) : null}
+      {activeTab !== 'trans' ? <ActiveWorkspace activeTab={activeTab} /> : null}
     </AppShell>
   );
 }

@@ -1,9 +1,8 @@
-import { JAKARTA_TIMEZONE, formatIdr } from '@granary/shared';
+import { JAKARTA_TIMEZONE, formatIdr, parseDateParts } from '@granary/shared';
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
-const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
 
 export interface RupiahFormatOptions {
@@ -34,11 +33,18 @@ export function deltaTone(amount: number): DeltaTone {
 }
 
 function datePartsOf(dateStr: string): { year: number; month: number; day: number } {
-  const match = DATE_RE.exec(dateStr);
-  if (match === null) {
-    throw new RangeError(`Invalid YYYY-MM-DD date string: ${dateStr}`);
-  }
-  return { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+  return parseDateParts(dateStr);
+}
+
+/**
+ * Formats FIFO Age of Money in days, rounded to at most 1 decimal place (`--` when unavailable).
+ */
+export function formatAgeOfMoney(days: number | null, compact = false): string {
+  if (days === null || !Number.isFinite(days)) return '--';
+  const rounded = Math.round(days * 10) / 10;
+  const formatted = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  if (compact) return `${formatted} d`;
+  return rounded === 1 ? '1 day' : `${formatted} days`;
 }
 
 /**

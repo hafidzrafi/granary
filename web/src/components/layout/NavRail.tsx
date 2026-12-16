@@ -3,6 +3,7 @@ import { useContext, useEffect, useState, type MouseEvent } from 'react';
 import { jakartaMonth } from '@granary/shared';
 import { api, errorMessage, isAbortError, type BudgetMonthResult } from '../../lib/api';
 import { cx } from '../../lib/cx';
+import { formatAgeOfMoney } from '../../lib/format';
 import { AmountText } from '../ui/AmountText';
 import type { RibbonTone } from '../ui/RibbonBadge';
 import { EntryContext } from './AppShell';
@@ -88,11 +89,7 @@ function useBudgetMetrics(month: string, refreshKey: number): { state: MetricsSt
 }
 
 function formatRunway(months: number | null): string {
-  return months === null ? '-' : `${months.toFixed(1)} mo`;
-}
-
-function formatAge(days: number | null): string {
-  return days === null ? '-' : `${String(days)} d`;
+  return months === null ? '--' : `${months.toFixed(1)} mo`;
 }
 
 function LiveCard() {
@@ -136,7 +133,7 @@ function LiveCard() {
             <div className="flex items-baseline justify-between gap-2">
               <dt className="text-ink-muted">Age of Money</dt>
               <dd className="font-mono font-semibold text-ink tabular-nums">
-                {state.status === 'ready' ? formatAge(state.data.ageOfMoney) : '-'}
+                {state.status === 'ready' ? formatAgeOfMoney(state.data.ageOfMoney, true) : '--'}
               </dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
