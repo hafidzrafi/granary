@@ -39,7 +39,13 @@ export default defineConfig(
     },
   },
   {
-    files: ['eslint.config.mjs', 'vitest.config.ts', 'web/vite.config.ts'],
+    files: [
+      'eslint.config.mjs',
+      'vitest.config.ts',
+      'playwright.config.ts',
+      'tests/e2e/**/*.ts',
+      'web/vite.config.ts',
+    ],
     ...tseslint.configs.disableTypeChecked,
   },
 );
