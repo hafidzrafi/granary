@@ -23,6 +23,7 @@ npm run build
 |---|---|---|
 | `PORT` | `3000` | HTTP server port |
 | `HOST` | `127.0.0.1` | HTTP bind address |
+| `GRANARY_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` | Optional comma-separated `Host` allowlist for authenticated reverse proxies/tunnels |
 | `GRANARY_DB_PATH` | `./data/granary.sqlite` | SQLite database file path |
 | `LOG_LEVEL` | `info` | Pino structured log level |
 
@@ -75,3 +76,7 @@ For Vite hot reload during frontend development while running the API server sep
 ```sh
 npm run dev --workspace=@granary/web
 ```
+
+## License
+
+GNU AGPL-3.0. See [LICENSE](LICENSE).

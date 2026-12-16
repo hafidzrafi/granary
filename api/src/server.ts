@@ -20,12 +20,28 @@ export interface ServerHandle {
 }
 
 /**
+ * Parses a comma-separated GRANARY_ALLOWED_HOSTS env value into a trimmed allowlist.
+ * Returns undefined when unset or empty so createApp keeps its localhost-only default.
+ */
+export function parseAllowedHosts(raw: string | undefined): readonly string[] | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  const hosts = raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return hosts.length > 0 ? hosts : undefined;
+}
+
+/**
  * Opens SQLite, applies migrations and default seeds, and starts the Express 5 HTTP server.
  */
 export function startServer(): ServerHandle {
   const dbPath = process.env['GRANARY_DB_PATH'] ?? './data/granary.sqlite';
   const port = Number(process.env['PORT'] ?? '3000');
   const host = process.env['HOST'] ?? '127.0.0.1';
+  const allowedHosts = parseAllowedHosts(process.env['GRANARY_ALLOWED_HOSTS']);
 
   const db = openDatabase(dbPath);
   migrateDatabase(db);
@@ -34,9 +50,17 @@ export function startServer(): ServerHandle {
   const candidateWebDist = path.resolve(import.meta.dirname, '../../web/dist');
   const webDistDir = existsSync(candidateWebDist) ? candidateWebDist : undefined;
 
-  const app = createApp({ db, logger, webDistDir });
+  const app = createApp({
+    db,
+    logger,
+    ...(webDistDir !== undefined ? { webDistDir } : {}),
+    ...(allowedHosts !== undefined ? { allowedHosts } : {}),
+  });
   const server = app.listen(port, host, () => {
-    logger.info({ host, port, dbPath, version: APP_VERSION }, 'granary_api_started');
+    logger.info(
+      { host, port, dbPath, version: APP_VERSION, customAllowedHosts: allowedHosts !== undefined },
+      'granary_api_started',
+    );
   });
 
   const close = async (): Promise<void> => {

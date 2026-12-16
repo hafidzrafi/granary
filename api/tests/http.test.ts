@@ -8,6 +8,7 @@ import type { Express } from 'express';
 import { pino } from 'pino';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/app.js';
+import { parseAllowedHosts } from '../src/server.js';
 import { openDatabase } from '../src/db/connection.js';
 import { migrateDatabase } from '../src/db/migrate.js';
 import { DEFAULT_ACCOUNT_GROUPS, seedDefaults } from '../src/db/seed.js';
@@ -605,5 +606,34 @@ describe('HTTP REST API (/api/v1)', () => {
     const delCat = await apiJson('DELETE', `/api/v1/categories/${customCatId}`);
     expect(delCat.status).toBe(409);
     expect((delCat.data as { error: { code: string } }).error.code).toBe('CATEGORY_IN_USE');
+  });
+
+  it('parses GRANARY_ALLOWED_HOSTS and enforces custom host allowlists with same-origin HTTPS', async () => {
+    expect(parseAllowedHosts(undefined)).toBeUndefined();
+    expect(parseAllowedHosts('   ,  ')).toBeUndefined();
+    const parsed = parseAllowedHosts(' granary.hafidzrafi.dev , 127.0.0.1:3000 , ');
+    expect(parsed).toEqual(['granary.hafidzrafi.dev', '127.0.0.1:3000']);
+
+    const customApp = createApp({
+      db,
+      logger: pino({ level: 'silent' }),
+      ...(parsed !== undefined ? { allowedHosts: parsed } : {}),
+    });
+
+    const allowedRes = await dispatchRaw('GET', '/api/v1/health', {
+      targetApp: customApp,
+      headers: {
+        host: 'granary.hafidzrafi.dev',
+        origin: 'https://granary.hafidzrafi.dev',
+        'sec-fetch-site': 'same-origin',
+      },
+    });
+    expect(allowedRes.status).toBe(200);
+
+    const spoofedRes = await dispatchRaw('GET', '/api/v1/health', {
+      targetApp: customApp,
+      headers: { host: 'evil.example.com' },
+    });
+    expect(spoofedRes.status).toBe(403);
   });
 });
