@@ -1,1 +1,33 @@
-@import "tailwindcss";
+@import 'tailwindcss';
+@import './styles/tokens.css';
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-rail: var(--bg-rail);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-keyline: var(--keyline-ink);
+  --color-ink: var(--text-primary);
+  --color-ink-secondary: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-income: var(--semantic-income);
+  --color-expense: var(--semantic-expense);
+  --color-available: var(--semantic-available);
+  --color-warning: var(--semantic-warning);
+  --color-transfer: var(--semantic-transfer);
+  --color-ribbon-ink: var(--ribbon-ink);
+  --color-fill-income: var(--fill-income);
+  --color-fill-expense: var(--fill-expense);
+  --color-fill-available: var(--fill-available);
+  --color-fill-warning: var(--fill-warning);
+  --color-fill-transfer: var(--fill-transfer);
+
+  --font-display: 'Fredoka', ui-rounded, system-ui, sans-serif;
+  --font-sans: 'Nunito', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --radius-card: 12px;
+  --radius-control: 10px;
+}

@@ -5,6 +5,7 @@
     { "path": "./shared/tests" },
     { "path": "./api" },
     { "path": "./api/tests" },
-    { "path": "./web" }
+    { "path": "./web" },
+    { "path": "./web/tests" }
   ]
 }

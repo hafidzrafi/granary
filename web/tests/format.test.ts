@@ -1,0 +1,129 @@
+import { describe, expect, it } from 'vitest';
+import {
+  RIBBON_NAMES,
+  RIBBON_PALETTE_SIZE,
+  deltaTone,
+  formatDateTime,
+  formatDayLabel,
+  formatDelta,
+  formatMonthLabel,
+  formatRupiah,
+  formatTime,
+  ribbonColorFor,
+  ribbonColorVar,
+  ribbonIndex,
+  ribbonIndexForName,
+} from '../src/lib/format';
+
+describe('formatRupiah', () => {
+  it('groups thousands with dots and prefixes Rp', () => {
+    expect(formatRupiah(1_850_000)).toBe('Rp 1.850.000');
+    expect(formatRupiah(0)).toBe('Rp 0');
+    expect(formatRupiah(999)).toBe('Rp 999');
+  });
+
+  it('keeps the minus on negatives and can omit the prefix', () => {
+    expect(formatRupiah(-285_000)).toBe('-Rp 285.000');
+    expect(formatRupiah(45_000, { withPrefix: false })).toBe('45.000');
+  });
+
+  it('rejects non-integer and unsafe amounts', () => {
+    expect(() => formatRupiah(10.5)).toThrow();
+    expect(() => formatRupiah(Number.MAX_SAFE_INTEGER + 2)).toThrow();
+  });
+});
+
+describe('formatDelta', () => {
+  it('shows an explicit sign for non-zero deltas', () => {
+    expect(formatDelta(1_500_000)).toBe('+Rp 1.500.000');
+    expect(formatDelta(-410_000)).toBe('-Rp 410.000');
+  });
+
+  it('prints zero without a sign', () => {
+    expect(formatDelta(0)).toBe('Rp 0');
+  });
+});
+
+describe('deltaTone', () => {
+  it('maps sign to a semantic tone', () => {
+    expect(deltaTone(5)).toBe('income');
+    expect(deltaTone(-5)).toBe('expense');
+    expect(deltaTone(0)).toBe('neutral');
+  });
+});
+
+describe('date labels', () => {
+  it('labels a Jakarta calendar date with weekday, day, and month', () => {
+    expect(formatDayLabel('2026-12-15')).toBe('Tue 15 Dec');
+    expect(formatDayLabel('2026-12-01')).toBe('Tue 1 Dec');
+    expect(formatDayLabel('2028-02-29')).toBe('Tue 29 Feb');
+  });
+
+  it('labels a month', () => {
+    expect(formatMonthLabel('2026-12')).toBe('Dec 2026');
+    expect(formatMonthLabel('2027-01')).toBe('Jan 2027');
+  });
+
+  it('rejects malformed dates and months', () => {
+    expect(() => formatDayLabel('15-12-2026')).toThrow(RangeError);
+    expect(() => formatMonthLabel('2026-13')).toThrow(RangeError);
+  });
+
+  it('renders ISO instants in Asia/Jakarta', () => {
+    expect(formatDateTime('2026-12-15T13:14:00.000Z')).toBe('2026-12-15 20:14');
+    expect(formatTime('2026-12-15T13:14:00.000Z')).toBe('20:14');
+  });
+
+  it('rolls the Jakarta date forward across UTC midnight', () => {
+    expect(formatDateTime('2026-12-15T18:00:00.000Z')).toBe('2026-12-16 01:00');
+    expect(formatDateTime('2026-12-31T17:30:00.000Z')).toBe('2027-01-01 00:30');
+  });
+
+  it('rejects an invalid timestamp', () => {
+    expect(() => formatDateTime('not-a-date')).toThrow(RangeError);
+  });
+});
+
+describe('ribbon palette', () => {
+  it('has eight named slots', () => {
+    expect(RIBBON_PALETTE_SIZE).toBe(8);
+    expect(RIBBON_NAMES).toHaveLength(8);
+  });
+
+  it('maps the same key to the same slot every time', () => {
+    expect(ribbonIndex('Food')).toBe(ribbonIndex('Food'));
+    expect(ribbonColorFor('7f9c1d0e')).toBe(ribbonColorFor('7f9c1d0e'));
+  });
+
+  it('keeps every key inside the palette and uses more than one slot', () => {
+    const keys = Array.from({ length: 200 }, (_, i) => `category-${String(i)}`);
+    const slots = new Set(keys.map(ribbonIndex));
+    for (const slot of slots) {
+      expect(slot).toBeGreaterThanOrEqual(0);
+      expect(slot).toBeLessThan(RIBBON_PALETTE_SIZE);
+    }
+    expect(slots.size).toBe(RIBBON_PALETTE_SIZE);
+  });
+
+  it('emits theme-aware CSS variables', () => {
+    expect(ribbonColorVar(0)).toBe('var(--ribbon-1)');
+    expect(ribbonColorVar(7)).toBe('var(--ribbon-8)');
+    expect(ribbonColorVar(8)).toBe('var(--ribbon-1)');
+    expect(ribbonColorVar(-1)).toBe('var(--ribbon-8)');
+  });
+
+  it('resolves assigned names and light-theme aliases', () => {
+    expect(ribbonIndexForName('mint')).toBe(1);
+    expect(ribbonIndexForName(' Sky ')).toBe(2);
+    expect(ribbonIndexForName('blush')).toBe(3);
+    expect(ribbonIndexForName('sand')).toBe(7);
+    expect(ribbonIndexForName('default')).toBeNull();
+    expect(ribbonIndexForName('__proto__')).toBeNull();
+  });
+
+  it('prefers an assigned name over the hash and falls back when it is unknown', () => {
+    expect(ribbonColorFor('anything', 'lilac')).toBe('var(--ribbon-5)');
+    expect(ribbonColorFor('anything', 'default')).toBe(ribbonColorVar(ribbonIndex('anything')));
+    expect(ribbonColorFor('anything', null)).toBe(ribbonColorVar(ribbonIndex('anything')));
+  });
+});
