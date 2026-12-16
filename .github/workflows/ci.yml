@@ -36,7 +36,10 @@ jobs:
         run: npm run lint
 
       - name: Test
-        run: npm test
+        run: npx vitest run --exclude api/tests/perf.test.ts
+
+      - name: Performance benchmark
+        run: npx vitest run api/tests/perf.test.ts
 
       - name: Build
         run: npm run build
