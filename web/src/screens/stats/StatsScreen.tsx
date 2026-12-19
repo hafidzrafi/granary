@@ -11,7 +11,7 @@ import {
   type StatsQueryInput,
 } from '@granary/shared';
 import { ChevronLeft, ChevronRight, PieChart } from 'lucide-react';
-import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { useEntry } from '../../components/layout/AppShell';
 import { AmountText } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
@@ -31,6 +31,7 @@ import {
   formatRupiah,
   ribbonColorFor,
 } from '../../lib/format';
+import { useIsDesktop } from '../../lib/useIsDesktop';
 import { CategoryDrillDown } from './CategoryDrillDown';
 
 export interface StatsScreenProps {
@@ -42,6 +43,7 @@ type StatsMode = StatsQueryInput['mode'];
 interface SelectedCategory {
   readonly id: string;
   readonly name: string;
+  readonly icon: string;
 }
 
 const MODE_OPTIONS: readonly { readonly id: StatsMode; readonly label: string }[] = [
@@ -50,25 +52,6 @@ const MODE_OPTIONS: readonly { readonly id: StatsMode; readonly label: string }[
   { id: 'annually', label: 'Annually' },
   { id: 'period', label: 'Period' },
 ];
-
-const DESKTOP_MEDIA = '(min-width: 768px)';
-
-function subscribeDesktop(callback: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
-  const mq = window.matchMedia(DESKTOP_MEDIA);
-  mq.addEventListener('change', callback);
-  return () => {
-    mq.removeEventListener('change', callback);
-  };
-}
-
-function getDesktopSnapshot(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia(DESKTOP_MEDIA).matches;
-}
-
-function useIsDesktop(): boolean {
-  return useSyncExternalStore(subscribeDesktop, getDesktopSnapshot, () => true);
-}
 
 function weekBoundsFor(anchor: string): { from: string; to: string } {
   const { year, month, day } = parseDateParts(anchor);
@@ -203,7 +186,7 @@ function StatsDonutChart({
       result.push({
         key: categoryKey(cat),
         category: cat,
-        color: ribbonColorFor(cat.categoryId ?? cat.name),
+        color: ribbonColorFor(cat.categoryId ?? cat.name, cat.icon || null),
         startAngle: angle,
         endAngle: nextAngle,
         isFullCircle: sweep >= Math.PI * 2 - 0.001,
@@ -409,7 +392,7 @@ function StatsDonutChart({
                 <span
                   aria-hidden="true"
                   className="size-2.5 shrink-0 rounded-full border border-keyline"
-                  style={{ background: ribbonColorFor(cat.categoryId ?? cat.name) }}
+                  style={{ background: ribbonColorFor(cat.categoryId ?? cat.name, cat.icon || null) }}
                 />
                 <span className="max-w-[7rem] truncate">{cat.name}</span>
                 <span className="font-mono tabular-nums">{cat.percentage.toFixed(1)}%</span>
@@ -498,7 +481,7 @@ export function StatsScreen({ onSelectTx }: StatsScreenProps) {
 
   const handleSelectCategory = useCallback((cat: StatsCategoryRow) => {
     if (cat.categoryId === null) return;
-    setSelectedCategory({ id: cat.categoryId, name: cat.name });
+    setSelectedCategory({ id: cat.categoryId, name: cat.name, icon: cat.icon });
     setDesktopDismissed(false);
   }, []);
 
@@ -515,7 +498,7 @@ export function StatsScreen({ onSelectTx }: StatsScreenProps) {
     if (currentStats === null) return null;
     const match = currentStats.categories.find((cat) => cat.categoryId !== null);
     if (match === undefined || match.categoryId === null) return null;
-    return { id: match.categoryId, name: match.name };
+    return { id: match.categoryId, name: match.name, icon: match.icon };
   }, [currentStats]);
 
   const activeDrillDown: SelectedCategory | null =
@@ -533,6 +516,7 @@ export function StatsScreen({ onSelectTx }: StatsScreenProps) {
       <CategoryDrillDown
         categoryId={selectedCategory.id}
         categoryName={selectedCategory.name}
+        categoryIcon={selectedCategory.icon || null}
         type={type}
         anchorDate={drillDownAnchorDate}
         onClose={handleCloseDrillDown}
@@ -586,7 +570,7 @@ export function StatsScreen({ onSelectTx }: StatsScreenProps) {
           <div
             role="tablist"
             aria-label="Stats period mode"
-            className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:pb-0"
+            className="grid w-full grid-cols-4 gap-1 sm:flex sm:w-auto sm:items-center sm:gap-1.5"
           >
             {MODE_OPTIONS.map((option) => {
               const active = option.id === mode;
@@ -600,7 +584,7 @@ export function StatsScreen({ onSelectTx }: StatsScreenProps) {
                     setMode(option.id);
                   }}
                   className={cx(
-                    'min-h-11 shrink-0 cursor-pointer rounded-full border-[1.5px] px-3 text-xs font-bold transition-[border-color,background-color] duration-120 ease-out md:min-h-8',
+                    'min-h-11 min-w-0 cursor-pointer truncate rounded-full border-[1.5px] px-1.5 text-[11px] font-bold transition-[border-color,background-color] duration-120 ease-out sm:shrink-0 sm:px-3 sm:text-xs md:min-h-8',
                     active
                       ? 'border-keyline bg-fill-warning text-ribbon-ink'
                       : 'border-line-strong bg-surface text-ink-muted hover:border-keyline hover:text-ink',
@@ -764,21 +748,24 @@ export function StatsScreen({ onSelectTx }: StatsScreenProps) {
                           drillable && activeDrillDown?.id === cat.categoryId;
                         const isHighlighted = highlightedKey === key;
                         const shareWidth = Math.min(100, Math.max(0, cat.percentage));
-                        const ribbonColor = ribbonColorFor(cat.categoryId ?? cat.name);
+                        const ribbonColor = ribbonColorFor(cat.categoryId ?? cat.name, cat.icon || null);
 
                         const rowBody = (
                           <>
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                               <div className="flex min-w-0 items-center gap-2">
-                                <RibbonBadge colorKey={cat.categoryId ?? cat.name}>
+                                <RibbonBadge
+                                  colorKey={cat.categoryId ?? cat.name}
+                                  colorName={cat.icon || null}
+                                >
                                   {cat.name}
                                 </RibbonBadge>
-                                <span className="font-mono text-xs text-ink-muted tabular-nums">
+                                <span className="shrink-0 font-mono text-xs text-ink-muted tabular-nums">
                                   {String(cat.transactionCount)} tx
                                 </span>
                               </div>
 
-                              <div className="flex shrink-0 items-center gap-2.5">
+                              <div className="ml-auto flex shrink-0 items-center gap-2">
                                 <span className="font-mono text-xs font-semibold text-ink-secondary tabular-nums">
                                   {cat.percentage.toFixed(1)}%
                                 </span>
@@ -877,6 +864,7 @@ export function StatsScreen({ onSelectTx }: StatsScreenProps) {
             <CategoryDrillDown
               categoryId={activeDrillDown.id}
               categoryName={activeDrillDown.name}
+              categoryIcon={activeDrillDown.icon || null}
               type={type}
               anchorDate={drillDownAnchorDate}
               onClose={handleCloseDrillDown}

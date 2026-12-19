@@ -16,6 +16,7 @@ import {
 } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import {
+  formatCompactRupiah,
   formatDayLabel,
   formatMonthLabel,
   formatRupiah,
@@ -26,6 +27,7 @@ import {
 export interface CategoryDrillDownProps {
   readonly categoryId: string;
   readonly categoryName: string;
+  readonly categoryIcon?: string | null;
   readonly type: CategoryType;
   readonly anchorDate: string;
   readonly onClose: () => void;
@@ -66,25 +68,6 @@ const PAD_BOTTOM = 34;
 function shortMonthName(monthStr: string): string {
   const monthIndex = Number(monthStr.slice(5, 7)) - 1;
   return SHORT_MONTHS[monthIndex] ?? monthStr.slice(5, 7);
-}
-
-function formatCompactRupiah(amount: number): string {
-  const abs = Math.abs(amount);
-  const sign = amount < 0 ? '-' : '';
-  if (abs === 0) return '0';
-  if (abs >= 1_000_000_000) {
-    const val = abs / 1_000_000_000;
-    return `${sign}${val >= 10 || abs % 1_000_000_000 === 0 ? val.toFixed(0) : val.toFixed(1)}B`;
-  }
-  if (abs >= 1_000_000) {
-    const val = abs / 1_000_000;
-    return `${sign}${val >= 10 || abs % 1_000_000 === 0 ? val.toFixed(0) : val.toFixed(1)}M`;
-  }
-  if (abs >= 1_000) {
-    const val = Math.round(abs / 1_000);
-    return `${sign}${String(val)}k`;
-  }
-  return `${sign}${String(abs)}`;
 }
 
 function computeNiceCeiling(rawMax: number): number {
@@ -396,6 +379,7 @@ function TrendLineChart({
 export function CategoryDrillDown({
   categoryId,
   categoryName,
+  categoryIcon = null,
   type,
   anchorDate,
   onClose,
@@ -569,6 +553,7 @@ export function CategoryDrillDown({
   const activeData = data !== null && data.category.id === categoryId ? data : null;
 
   const displayName = activeData?.category.name ?? categoryName;
+  const resolvedIcon = activeData?.category.icon || categoryIcon || null;
   const amountTone = type === 'income' ? 'income' : 'expense';
   const showOtherPill = (activeData?.subcategories.length ?? 0) > 0 || otherStats.count > 0;
 
@@ -591,7 +576,9 @@ export function CategoryDrillDown({
             </>
           ) : (
             <>
-              <RibbonBadge colorKey={categoryId}>{displayName}</RibbonBadge>
+              <RibbonBadge colorKey={categoryId} colorName={resolvedIcon}>
+                {displayName}
+              </RibbonBadge>
               <span className="hidden font-mono text-xs font-semibold text-ink-muted tabular-nums sm:inline">
                 {formatMonthLabel(anchorMonth)}
               </span>
@@ -601,7 +588,7 @@ export function CategoryDrillDown({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {variant === 'page' ? (
-            <RibbonBadge colorKey={categoryId}>
+            <RibbonBadge colorKey={categoryId} colorName={resolvedIcon}>
               <span className="font-mono tabular-nums">{formatMonthLabel(anchorMonth)}</span>
             </RibbonBadge>
           ) : (
@@ -640,20 +627,30 @@ export function CategoryDrillDown({
         ) : activeData !== null ? (
           <>
             <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-card border-2 border-line bg-surface px-3.5 py-2.5">
-                <div className="text-[11px] font-bold text-ink-muted">
+              <div className="min-w-0 overflow-hidden rounded-card border-2 border-line bg-surface px-3.5 py-2.5">
+                <div className="truncate text-[11px] font-bold text-ink-muted">
                   {formatMonthLabel(activeData.anchorMonth)}
                 </div>
-                <div className="mt-1">
-                  <AmountText amount={filtered.currentMonthAmount} tone={amountTone} size="kpi" />
+                <div className="mt-1 min-w-0">
+                  <AmountText
+                    amount={filtered.currentMonthAmount}
+                    tone={amountTone}
+                    size="kpi"
+                    className="block max-w-full truncate"
+                  />
                 </div>
               </div>
-              <div className="rounded-card border-2 border-line bg-surface px-3.5 py-2.5">
-                <div className="text-[11px] font-bold text-ink-muted">
+              <div className="min-w-0 overflow-hidden rounded-card border-2 border-line bg-surface px-3.5 py-2.5">
+                <div className="truncate text-[11px] font-bold text-ink-muted">
                   8-Month Total ({String(filtered.txCount)} tx)
                 </div>
-                <div className="mt-1">
-                  <AmountText amount={filtered.totalAmount} tone="neutral" size="kpi" />
+                <div className="mt-1 min-w-0">
+                  <AmountText
+                    amount={filtered.totalAmount}
+                    tone="neutral"
+                    size="kpi"
+                    className="block max-w-full truncate"
+                  />
                 </div>
               </div>
             </div>
@@ -701,7 +698,9 @@ export function CategoryDrillDown({
                         : 'border-line-strong bg-surface text-ink-muted hover:border-keyline hover:text-ink',
                     )}
                     style={
-                      active ? { background: ribbonColorFor(sub.categoryId) } : undefined
+                      active
+                        ? { background: ribbonColorFor(sub.categoryId, sub.icon || null) }
+                        : undefined
                     }
                   >
                     <span>{sub.name}</span>

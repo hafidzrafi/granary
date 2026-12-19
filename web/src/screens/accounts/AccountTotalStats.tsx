@@ -8,7 +8,7 @@ import { StatCard } from '../../components/ui/Card';
 import { api, errorMessage, isAbortError } from '../../lib/api';
 import type { AccountTotalStatsPoint } from '../../lib/api';
 import { cx } from '../../lib/cx';
-import { formatMonthLabel, formatRupiah } from '../../lib/format';
+import { formatCompactRupiah, formatMonthLabel, formatRupiah } from '../../lib/format';
 
 export interface AccountTotalStatsProps {
   readonly onBack?: () => void;
@@ -33,25 +33,6 @@ const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'S
 function shortMonthLabel(monthStr: string): string {
   const monthIdx = Number(monthStr.slice(5, 7)) - 1;
   return SHORT_MONTHS[monthIdx] ?? monthStr;
-}
-
-function formatCompactAxis(value: number): string {
-  if (value === 0) return '0';
-  const sign = value < 0 ? '-' : '';
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) {
-    const scaled = abs / 1_000_000_000;
-    return `${sign}${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1)}B`;
-  }
-  if (abs >= 1_000_000) {
-    const scaled = abs / 1_000_000;
-    return `${sign}${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1)}M`;
-  }
-  if (abs >= 1_000) {
-    const scaled = abs / 1_000;
-    return `${sign}${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1)}K`;
-  }
-  return `${sign}${String(Math.round(abs))}`;
 }
 
 function computeLinearBounds(values: readonly number[]): { min: number; max: number; ticks: readonly number[] } {
@@ -277,14 +258,16 @@ export function AccountTotalStats({ onBack }: AccountTotalStatsProps) {
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
               <StatCard
+                compact
                 label="Closing Net Worth"
                 amount={totals.latestNetWorth}
                 tone={totals.latestNetWorth < 0 ? 'expense' : 'available'}
+                className="col-span-2 sm:col-span-1"
               />
-              <StatCard label="6-Month Deposits" amount={totals.totalDeposit} tone="income" />
-              <StatCard label="6-Month Withdrawals" amount={totals.totalWithdrawal} tone="expense" />
+              <StatCard compact label="6-Month Deposits" amount={totals.totalDeposit} tone="income" />
+              <StatCard compact label="6-Month Withdrawals" amount={totals.totalWithdrawal} tone="expense" />
             </div>
 
             {selectedPoint !== undefined ? (
@@ -350,7 +333,7 @@ export function AccountTotalStats({ onBack }: AccountTotalStatsProps) {
                         fill="var(--text-muted)"
                         className="font-mono text-[11px] tabular-nums"
                       >
-                        {formatCompactAxis(tick)}
+                        {formatCompactRupiah(tick)}
                       </text>
                     </g>
                   );
@@ -379,13 +362,7 @@ export function AccountTotalStats({ onBack }: AccountTotalStatsProps) {
                 {lineCoords.map(({ point, x, y }, idx) => {
                   const isActive = idx === activeIndex;
                   return (
-                    <g
-                      key={point.month}
-                      onClick={() => {
-                        setActiveIndex(idx);
-                      }}
-                      className="cursor-pointer"
-                    >
+                    <g key={point.month}>
                       <circle
                         cx={x}
                         cy={y}
@@ -394,6 +371,23 @@ export function AccountTotalStats({ onBack }: AccountTotalStatsProps) {
                         stroke="var(--keyline-ink)"
                         strokeWidth={2}
                       />
+                      <circle
+                        cx={x}
+                        cy={y}
+                        r={18}
+                        fill="transparent"
+                        className="cursor-pointer"
+                        onMouseEnter={() => {
+                          setActiveIndex(idx);
+                        }}
+                        onClick={() => {
+                          setActiveIndex(idx);
+                        }}
+                      >
+                        <title>
+                          {`${formatMonthLabel(point.month)}: ${formatRupiah(point.balance)}`}
+                        </title>
+                      </circle>
                       <text
                         x={x}
                         y={CHART_HEIGHT - 10}
@@ -458,7 +452,7 @@ export function AccountTotalStats({ onBack }: AccountTotalStatsProps) {
                         fill="var(--text-muted)"
                         className="font-mono text-[11px] tabular-nums"
                       >
-                        {formatCompactAxis(tick)}
+                        {formatCompactRupiah(tick)}
                       </text>
                     </g>
                   );

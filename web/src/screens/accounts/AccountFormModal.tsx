@@ -1,13 +1,16 @@
-import { parseIdr } from '@granary/shared';
+import { jakartaDate } from '@granary/shared';
 import type { AccountGroup } from '@granary/shared';
 import { Trash2 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { SyntheticEvent } from 'react';
+import { AmountKeypadSheet } from '../../components/entry/AmountKeypad';
 import { useEntry } from '../../components/layout/AppShell';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
+import { RupiahInput } from '../../components/ui/RupiahInput';
 import { api, errorMessage } from '../../lib/api';
 import type { AccountWithBalance } from '../../lib/api';
+import { createCalculatorState, type CalculatorState } from '../../lib/calculator';
 import { cx } from '../../lib/cx';
 
 export interface AccountFormModalProps {
@@ -47,11 +50,17 @@ export function AccountFormModal({
   const groupFieldId = useId();
   const nameFieldId = useId();
   const balanceFieldId = useId();
+  const openingDateFieldId = useId();
   const noteFieldId = useId();
+  const errorRef = useRef<HTMLDivElement | null>(null);
 
   const [groupId, setGroupId] = useState('');
   const [name, setName] = useState('');
-  const [initialBalanceText, setInitialBalanceText] = useState('0');
+  const [initialBalance, setInitialBalance] = useState<number | null>(0);
+  const [negativeArmed, setNegativeArmed] = useState(false);
+  const [initialBalanceDate, setInitialBalanceDate] = useState<string>(() => jakartaDate());
+  const [keypadOpen, setKeypadOpen] = useState(false);
+  const [keypadState, setKeypadState] = useState<CalculatorState>(() => createCalculatorState(0));
   const [isOnBudget, setIsOnBudget] = useState(true);
   const [budgetTouched, setBudgetTouched] = useState(false);
   const [isHidden, setIsHidden] = useState(false);
@@ -79,7 +88,9 @@ export function AccountFormModal({
     if (account !== null) {
       setGroupId(account.groupId);
       setName(account.name);
-      setInitialBalanceText(String(account.initialBalance));
+      setInitialBalance(account.initialBalance);
+      setNegativeArmed(account.initialBalance < 0);
+      setInitialBalanceDate(account.initialBalanceDate ?? '');
       setIsOnBudget(account.isOnBudget);
       setBudgetTouched(true);
       setIsHidden(account.isHidden);
@@ -88,17 +99,26 @@ export function AccountFormModal({
       const firstGroup = groups[0];
       setGroupId(firstGroup?.id ?? '');
       setName('');
-      setInitialBalanceText('0');
+      setInitialBalance(0);
+      setNegativeArmed(firstGroup?.kind === 'liability');
+      setInitialBalanceDate(jakartaDate());
       setIsOnBudget(defaultOnBudgetFor(firstGroup));
       setBudgetTouched(false);
       setIsHidden(false);
       setNote('');
     }
+    setKeypadOpen(false);
     setSubmitting(false);
     setConfirmDelete(false);
     setDeleting(false);
     setError(null);
   }, [open, account, groups]);
+
+  useEffect(() => {
+    if (error !== null) {
+      errorRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [error]);
 
   const selectedGroup = groupById.get(groupId);
   const isLiability = selectedGroup?.kind === 'liability';
@@ -124,16 +144,8 @@ export function AccountFormModal({
       return;
     }
 
-    let initialBalance = 0;
-    const rawBalance = initialBalanceText.trim();
-    if (rawBalance.length > 0) {
-      try {
-        initialBalance = parseIdr(rawBalance);
-      } catch {
-        setError('Initial balance must be an integer Rupiah amount (for example 1.500.000 or -500.000).');
-        return;
-      }
-    }
+    const numericBalance = initialBalance ?? 0;
+    const normalizedDate = initialBalanceDate.trim() === '' ? null : initialBalanceDate.trim();
 
     setSubmitting(true);
     setError(null);
@@ -143,7 +155,8 @@ export function AccountFormModal({
         ? api.accounts.update(account.id, {
             groupId,
             name: trimmedName,
-            initialBalance,
+            initialBalance: numericBalance,
+            initialBalanceDate: normalizedDate,
             isOnBudget,
             isHidden,
             note,
@@ -151,7 +164,8 @@ export function AccountFormModal({
         : api.accounts.create({
             groupId,
             name: trimmedName,
-            initialBalance,
+            initialBalance: numericBalance,
+            initialBalanceDate: normalizedDate,
             isOnBudget,
             isHidden,
             note,
@@ -187,24 +201,43 @@ export function AccountFormModal({
       });
   };
 
-  return (
-    <ModalSheet
-      open={open}
-      onClose={onClose}
-      title={isEditing ? 'Edit Account' : 'Add Account'}
-      placement="center"
-    >
-      <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
-        {error !== null ? (
-          <div
-            role="alert"
-            className="rounded-control border-[1.5px] border-expense bg-elevated px-3 py-2 text-xs font-semibold text-expense"
-          >
-            {error}
-          </div>
-        ) : null}
+  const isNegative = (initialBalance ?? 0) < 0 || ((initialBalance ?? 0) === 0 && negativeArmed);
 
-        <div className="flex flex-col gap-1.5">
+  const handleBalanceChange = (next: number | null): void => {
+    if (next === null) {
+      if (initialBalance !== null && initialBalance < 0) {
+        setNegativeArmed(false);
+      }
+      setInitialBalance(null);
+      return;
+    }
+    if (next === 0) {
+      setInitialBalance(0);
+      return;
+    }
+    if (next > 0 && negativeArmed && (initialBalance ?? 0) === 0) {
+      setInitialBalance(-next);
+      return;
+    }
+    setNegativeArmed(next < 0);
+    setInitialBalance(next);
+  };
+
+  const openBalanceKeypad = (): void => {
+    setKeypadState(createCalculatorState(Math.abs(initialBalance ?? 0)));
+    setKeypadOpen(true);
+  };
+
+  return (
+    <>
+      <ModalSheet
+        open={open}
+        onClose={onClose}
+        title={isEditing ? 'Edit Account' : 'Add Account'}
+        placement="center"
+      >
+        <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
+          <div className="flex flex-col gap-1.5">
           <label htmlFor={groupFieldId} className="text-xs font-bold text-ink-secondary">
             Account Group
           </label>
@@ -259,21 +292,80 @@ export function AccountFormModal({
           <label htmlFor={balanceFieldId} className="text-xs font-bold text-ink-secondary">
             Initial Balance (IDR)
           </label>
-          <input
-            id={balanceFieldId}
-            type="text"
-            inputMode="text"
-            value={initialBalanceText}
-            placeholder="0"
-            onChange={(event) => {
-              setInitialBalanceText(event.target.value);
-            }}
-            className="min-h-11 w-full rounded-control border-[1.5px] border-line-strong bg-canvas px-3 font-mono text-sm font-semibold text-ink tabular-nums placeholder:text-ink-muted focus:border-keyline"
-          />
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label={isNegative ? 'Switch balance to positive' : 'Switch balance to negative'}
+              aria-pressed={isNegative}
+              disabled={submitting || deleting}
+              onClick={() => {
+                const nextNeg = !isNegative;
+                setNegativeArmed(nextNeg);
+                setInitialBalance((current) => {
+                  const mag = Math.abs(current ?? 0);
+                  if (mag === 0) return current;
+                  return nextNeg ? -mag : mag;
+                });
+              }}
+              className={cx(
+                'inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-control border-[1.5px] px-2 font-mono text-sm font-bold',
+                'transition-[border-color,background-color] duration-120 ease-out md:min-h-9 md:min-w-9',
+                isNegative
+                  ? 'border-keyline bg-fill-expense text-ribbon-ink'
+                  : 'border-line-strong bg-elevated text-ink hover:border-keyline',
+              )}
+            >
+              {isNegative ? '−' : '+'}
+            </button>
+            <RupiahInput
+              id={balanceFieldId}
+              value={initialBalance}
+              onChange={handleBalanceChange}
+              allowNegative
+              allowEmpty
+              placeholder="0"
+              disabled={submitting || deleting}
+              onOpenKeypad={openBalanceKeypad}
+              className="flex-1"
+            />
+          </div>
           <p className="text-xs text-ink-muted">
             {isLiability
-              ? 'Liability balances are signed: enter a negative integer such as -2.500.000 when debt is owed.'
+              ? 'Liability balances are signed: use the − toggle or leading minus (e.g. -2.500.000) when debt is owed.'
               : 'Enter whole Rupiah without decimals (e.g. 1.500.000).'}
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor={openingDateFieldId} className="text-xs font-bold text-ink-secondary">
+              Opening Date
+            </label>
+            {initialBalanceDate !== '' ? (
+              <button
+                type="button"
+                disabled={submitting || deleting}
+                onClick={() => {
+                  setInitialBalanceDate('');
+                }}
+                className="cursor-pointer text-[11px] font-bold text-ink-muted underline underline-offset-2 hover:text-ink"
+              >
+                Clear date
+              </button>
+            ) : null}
+          </div>
+          <input
+            id={openingDateFieldId}
+            type="date"
+            value={initialBalanceDate}
+            disabled={submitting || deleting}
+            onChange={(event) => {
+              setInitialBalanceDate(event.target.value);
+            }}
+            className="min-h-11 w-full rounded-control border-[1.5px] border-line-strong bg-canvas px-3 font-mono text-sm font-semibold text-ink tabular-nums focus:border-keyline"
+          />
+          <p className="text-xs text-ink-muted">
+            Balances before this date start at Rp 0.
           </p>
         </div>
 
@@ -369,6 +461,16 @@ export function AccountFormModal({
           />
         </div>
 
+        {error !== null ? (
+          <div
+            ref={errorRef}
+            role="alert"
+            className="rounded-control border-[1.5px] border-expense bg-elevated px-3 py-2 text-xs font-semibold text-expense"
+          >
+            {error}
+          </div>
+        ) : null}
+
         <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-line pt-3">
           {isEditing ? (
             confirmDelete ? (
@@ -428,5 +530,24 @@ export function AccountFormModal({
         </div>
       </form>
     </ModalSheet>
+
+    <AmountKeypadSheet
+      open={keypadOpen}
+      onClose={() => {
+        setKeypadOpen(false);
+      }}
+      title="Initial Balance"
+      state={keypadState}
+      onChange={setKeypadState}
+      onApply={(evaluated) => {
+        const mag = Number.isSafeInteger(Number(evaluated.display))
+          ? Math.max(0, Number(evaluated.display))
+          : 0;
+        const keepNegative = isNegative && mag > 0;
+        setNegativeArmed(keepNegative || (mag === 0 && isNegative));
+        setInitialBalance(keepNegative ? -mag : mag);
+      }}
+    />
+  </>
   );
 }

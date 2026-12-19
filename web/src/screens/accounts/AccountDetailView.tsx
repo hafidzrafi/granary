@@ -25,7 +25,13 @@ import type {
   CategoryTreeNode,
 } from '../../lib/api';
 import { cx } from '../../lib/cx';
-import { formatDayLabel, formatMonthLabel, formatRupiah, formatTime } from '../../lib/format';
+import {
+  formatCompactRupiah,
+  formatDayLabel,
+  formatMonthLabel,
+  formatRupiah,
+  formatTime,
+} from '../../lib/format';
 
 export interface AccountDetailViewProps {
   readonly account: AccountWithBalance;
@@ -48,6 +54,7 @@ type LoadState =
 interface CategoryMeta {
   readonly label: string;
   readonly colorKey: string;
+  readonly colorName: string | null;
   readonly isArchived: boolean;
 }
 
@@ -55,6 +62,7 @@ interface DayGroup {
   readonly txDate: string;
   readonly net: number;
   readonly transactions: readonly AccountLedgerTxRow[];
+  readonly openingBalance: number | null;
 }
 
 interface TrendPoint {
@@ -87,12 +95,14 @@ function buildCategoryMap(tree: readonly CategoryTreeNode[]): Map<string, Catego
     map.set(parent.id, {
       label: parent.name,
       colorKey: parent.id,
+      colorName: parent.icon || null,
       isArchived: parent.isArchived,
     });
     for (const child of parent.children) {
       map.set(child.id, {
         label: `${parent.name} · ${child.name}`,
         colorKey: parent.id,
+        colorName: child.icon || parent.icon || null,
         isArchived: child.isArchived || parent.isArchived,
       });
     }
@@ -126,8 +136,12 @@ function accountTxTone(delta: number): AmountTone {
 function groupByDate(
   transactions: readonly AccountLedgerTxRow[],
   accountId: string,
+  openingEntry?: { readonly date: string; readonly amount: number } | null,
 ): DayGroup[] {
-  const buckets = new Map<string, { net: number; transactions: AccountLedgerTxRow[] }>();
+  const buckets = new Map<
+    string,
+    { net: number; transactions: AccountLedgerTxRow[]; openingBalance: number | null }
+  >();
   for (const tx of transactions) {
     const delta = accountTxDelta(tx, accountId);
     const existing = buckets.get(tx.txDate);
@@ -135,33 +149,32 @@ function groupByDate(
       existing.net += delta;
       existing.transactions.push(tx);
     } else {
-      buckets.set(tx.txDate, { net: delta, transactions: [tx] });
+      buckets.set(tx.txDate, { net: delta, transactions: [tx], openingBalance: null });
     }
   }
-  return Array.from(buckets.entries()).map(([txDate, bucket]) => ({
-    txDate,
-    net: bucket.net,
-    transactions: bucket.transactions,
-  }));
-}
 
-function formatCompactAxis(value: number): string {
-  if (value === 0) return '0';
-  const sign = value < 0 ? '-' : '';
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) {
-    const scaled = abs / 1_000_000_000;
-    return `${sign}${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1)}B`;
+  if (openingEntry !== undefined && openingEntry !== null) {
+    const existing = buckets.get(openingEntry.date);
+    if (existing !== undefined) {
+      existing.net += openingEntry.amount;
+      existing.openingBalance = openingEntry.amount;
+    } else {
+      buckets.set(openingEntry.date, {
+        net: openingEntry.amount,
+        transactions: [],
+        openingBalance: openingEntry.amount,
+      });
+    }
   }
-  if (abs >= 1_000_000) {
-    const scaled = abs / 1_000_000;
-    return `${sign}${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1)}M`;
-  }
-  if (abs >= 1_000) {
-    const scaled = abs / 1_000;
-    return `${sign}${scaled >= 10 ? scaled.toFixed(0) : scaled.toFixed(1)}K`;
-  }
-  return `${sign}${String(Math.round(abs))}`;
+
+  return Array.from(buckets.entries())
+    .sort(([dateA], [dateB]) => (dateA > dateB ? -1 : dateA < dateB ? 1 : 0))
+    .map(([txDate, bucket]) => ({
+      txDate,
+      net: bucket.net,
+      transactions: bucket.transactions,
+      openingBalance: bucket.openingBalance,
+    }));
 }
 
 function computeLinearBounds(values: readonly number[]): { min: number; max: number; ticks: readonly number[] } {
@@ -336,7 +349,7 @@ function InlineTrendChart({
                 fill="var(--text-muted)"
                 className="font-mono text-[11px] tabular-nums"
               >
-                {formatCompactAxis(tick)}
+                {formatCompactRupiah(tick)}
               </text>
             </g>
           );
@@ -448,12 +461,26 @@ export function AccountDetailView({
     [state],
   );
 
+  const openingEntryInMonth = useMemo(() => {
+    if (
+      liveAccount.initialBalance !== 0 &&
+      liveAccount.initialBalanceDate !== null &&
+      liveAccount.initialBalanceDate.startsWith(`${monthAnchor}-`)
+    ) {
+      return {
+        date: liveAccount.initialBalanceDate,
+        amount: liveAccount.initialBalance,
+      };
+    }
+    return null;
+  }, [liveAccount.initialBalance, liveAccount.initialBalanceDate, monthAnchor]);
+
   const dayGroups = useMemo(
     () =>
       state.status === 'ready' && view === 'daily'
-        ? groupByDate(state.data.ledger.transactions, liveAccount.id)
+        ? groupByDate(state.data.ledger.transactions, liveAccount.id, openingEntryInMonth)
         : [],
-    [state, view, liveAccount.id],
+    [state, view, liveAccount.id, openingEntryInMonth],
   );
 
   const trendPoints = useMemo<TrendPoint[]>(() => {
@@ -744,6 +771,7 @@ export function AccountDetailView({
                                     ) : category !== undefined ? (
                                       <RibbonBadge
                                         colorKey={category.colorKey}
+                                        colorName={category.colorName}
                                         archived={category.isArchived}
                                       >
                                         {category.label}
@@ -786,6 +814,28 @@ export function AccountDetailView({
                             </li>
                           );
                         })}
+                        {group.openingBalance !== null ? (
+                          <li className="flex min-h-11 items-center justify-between gap-3 bg-canvas/50 px-3.5 py-2.5">
+                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <RibbonBadge tone="available">Opening Balance</RibbonBadge>
+                                <span className="truncate text-[13px] font-bold text-ink">
+                                  Starting balance
+                                </span>
+                              </div>
+                              <div className="text-xs font-semibold text-ink-muted">
+                                Initial equity · Not counted as period income
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right">
+                              <AmountText
+                                amount={group.openingBalance}
+                                tone={accountTxTone(group.openingBalance)}
+                                signed
+                              />
+                            </div>
+                          </li>
+                        ) : null}
                       </ul>
                     </div>
                   ))}

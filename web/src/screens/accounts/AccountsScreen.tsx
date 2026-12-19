@@ -8,11 +8,12 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  GripVertical,
   MoreVertical,
   Plus,
   Trash2,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useEntry } from '../../components/layout/AppShell';
 import { AmountText } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
@@ -28,6 +29,8 @@ import type {
 } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { formatRupiah } from '../../lib/format';
+import { useIsDesktop } from '../../lib/useIsDesktop';
+import { reorderArray, useTouchReorder } from '../../lib/useTouchReorder';
 import { AccountDetailView } from './AccountDetailView';
 import { AccountFormModal } from './AccountFormModal';
 import { AccountTotalStats } from './AccountTotalStats';
@@ -52,23 +55,196 @@ type RightPaneState =
   | { readonly mode: 'account'; readonly accountId: string }
   | null;
 
-const DESKTOP_MEDIA = '(min-width: 768px)';
-
-function subscribeDesktop(callback: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
-  const mq = window.matchMedia(DESKTOP_MEDIA);
-  mq.addEventListener('change', callback);
-  return () => {
-    mq.removeEventListener('change', callback);
-  };
+interface EditableAccountGroup {
+  readonly group: AccountGroup;
+  readonly accounts: readonly AccountWithBalance[];
 }
 
-function getDesktopSnapshot(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia(DESKTOP_MEDIA).matches;
+function ReorderableAccountsWithinGroup({
+  groupId,
+  accounts,
+  disabled,
+  onReorderAccounts,
+}: {
+  readonly groupId: string;
+  readonly accounts: readonly AccountWithBalance[];
+  readonly disabled: boolean;
+  readonly onReorderAccounts: (groupId: string, fromIndex: number, toIndex: number) => void;
+}) {
+  const { containerRef, getHandleProps, getItemProps } = useTouchReorder<HTMLUListElement>({
+    itemCount: accounts.length,
+    disabled,
+    onReorder: (fromIndex, toIndex) => {
+      onReorderAccounts(groupId, fromIndex, toIndex);
+    },
+  });
+
+  return (
+    <ul ref={containerRef} className="divide-y divide-line bg-canvas">
+      {accounts.map((account, idx) => (
+        <li
+          key={account.id}
+          {...getItemProps(idx)}
+          className={cx(
+            'flex items-center justify-between gap-2 px-2 py-1.5 transition-colors duration-120',
+            'data-[dragging=true]:bg-elevated data-[dragging=true]:opacity-75',
+            'data-[drop-target=true]:bg-elevated/70 data-[drop-target=true]:ring-2 data-[drop-target=true]:ring-inset data-[drop-target=true]:ring-keyline',
+            account.isHidden && 'opacity-65 grayscale',
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={disabled || accounts.length < 2}
+              aria-label={`Drag to reorder ${account.name}`}
+              {...getHandleProps(idx)}
+              className="inline-flex min-h-11 min-w-11 shrink-0 cursor-grab items-center justify-center rounded-control text-ink-muted hover:bg-elevated hover:text-ink active:cursor-grabbing disabled:cursor-default disabled:opacity-35 md:min-h-9 md:min-w-9"
+            >
+              <GripVertical size={16} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-xs text-ink-muted tabular-nums">
+                  {String(idx + 1).padStart(2, '0')}
+                </span>
+                <span className="truncate text-[13px] font-bold text-ink">{account.name}</span>
+              </div>
+              {account.isHidden ? (
+                <div className="text-[11px] font-semibold text-ink-muted">Hidden</div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              variant="outline"
+              size="icon"
+              disabled={idx === 0 || disabled}
+              aria-label={`Move ${account.name} up`}
+              onClick={() => {
+                onReorderAccounts(groupId, idx, idx - 1);
+              }}
+            >
+              <ArrowUp size={15} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              disabled={idx === accounts.length - 1 || disabled}
+              aria-label={`Move ${account.name} down`}
+              onClick={() => {
+                onReorderAccounts(groupId, idx, idx + 1);
+              }}
+            >
+              <ArrowDown size={15} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
-function useIsDesktop(): boolean {
-  return useSyncExternalStore(subscribeDesktop, getDesktopSnapshot, () => true);
+function ReorderableGroupKindSection({
+  heading,
+  groups,
+  disabled,
+  onReorderGroup,
+  onReorderAccounts,
+}: {
+  readonly heading: string;
+  readonly groups: readonly EditableAccountGroup[];
+  readonly disabled: boolean;
+  readonly onReorderGroup: (fromIndex: number, toIndex: number) => void;
+  readonly onReorderAccounts: (groupId: string, fromIndex: number, toIndex: number) => void;
+}) {
+  const { containerRef, getHandleProps, getItemProps } = useTouchReorder<HTMLDivElement>({
+    itemCount: groups.length,
+    disabled,
+    onReorder: onReorderGroup,
+  });
+
+  if (groups.length === 0) return null;
+
+  return (
+    <section aria-label={`${heading} groups`} className="flex flex-col gap-2">
+      <div className="flex items-center justify-between px-0.5">
+        <h3 className="font-display text-xs font-semibold tracking-wide text-ink-muted uppercase">
+          {heading}
+        </h3>
+        <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+          {String(groups.length)} {groups.length === 1 ? 'group' : 'groups'}
+        </span>
+      </div>
+
+      <div ref={containerRef} className="flex flex-col gap-2.5">
+        {groups.map((entry, groupIdx) => (
+          <div
+            key={entry.group.id}
+            {...getItemProps(groupIdx)}
+            className={cx(
+              'overflow-hidden rounded-card border-2 border-line bg-surface transition-colors duration-120',
+              'data-[dragging=true]:border-keyline data-[dragging=true]:opacity-75',
+              'data-[drop-target=true]:border-keyline data-[drop-target=true]:ring-2 data-[drop-target=true]:ring-keyline',
+            )}
+          >
+            <div className="flex items-center justify-between gap-2 border-b-2 border-line bg-rail px-2 py-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={disabled || groups.length < 2}
+                  aria-label={`Drag to reorder ${entry.group.name} group`}
+                  {...getHandleProps(groupIdx)}
+                  className="inline-flex min-h-11 min-w-11 shrink-0 cursor-grab items-center justify-center rounded-control text-ink-muted hover:bg-elevated hover:text-ink active:cursor-grabbing disabled:cursor-default disabled:opacity-35 md:min-h-9 md:min-w-9"
+                >
+                  <GripVertical size={16} strokeWidth={1.75} aria-hidden="true" />
+                </button>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-bold text-ink">{entry.group.name}</div>
+                  <div className="font-mono text-[11px] text-ink-muted tabular-nums">
+                    {String(entry.accounts.length)}{' '}
+                    {entry.accounts.length === 1 ? 'account' : 'accounts'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  variant="outline"
+                  size="icon"
+                  disabled={groupIdx === 0 || disabled}
+                  aria-label={`Move ${entry.group.name} group up`}
+                  onClick={() => {
+                    onReorderGroup(groupIdx, groupIdx - 1);
+                  }}
+                >
+                  <ArrowUp size={15} strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  disabled={groupIdx === groups.length - 1 || disabled}
+                  aria-label={`Move ${entry.group.name} group down`}
+                  onClick={() => {
+                    onReorderGroup(groupIdx, groupIdx + 1);
+                  }}
+                >
+                  <ArrowDown size={15} strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+
+            <ReorderableAccountsWithinGroup
+              groupId={entry.group.id}
+              accounts={entry.accounts}
+              disabled={disabled}
+              onReorderAccounts={onReorderAccounts}
+            />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function ReorderAccountsModal({
@@ -79,7 +255,9 @@ function ReorderAccountsModal({
   readonly onClose: () => void;
 }) {
   const { notifyMutation } = useEntry();
-  const [items, setItems] = useState<AccountWithBalance[]>([]);
+  const [assetGroups, setAssetGroups] = useState<EditableAccountGroup[]>([]);
+  const [liabilityGroups, setLiabilityGroups] = useState<EditableAccountGroup[]>([]);
+  const [emptyGroupIds, setEmptyGroupIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,7 +272,29 @@ function ReorderAccountsModal({
     api.accounts
       .list({ includeHidden: true }, { signal: controller.signal })
       .then((res) => {
-        setItems([...res.accounts]);
+        const nextAssets: EditableAccountGroup[] = [];
+        const nextLiabilities: EditableAccountGroup[] = [];
+        const nextEmptyIds: string[] = [];
+
+        for (const item of res.groups) {
+          if (item.accounts.length === 0) {
+            nextEmptyIds.push(item.group.id);
+            continue;
+          }
+          const entry: EditableAccountGroup = {
+            group: item.group,
+            accounts: [...item.accounts],
+          };
+          if (item.group.kind === 'asset') {
+            nextAssets.push(entry);
+          } else {
+            nextLiabilities.push(entry);
+          }
+        }
+
+        setAssetGroups(nextAssets);
+        setLiabilityGroups(nextLiabilities);
+        setEmptyGroupIds(nextEmptyIds);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -108,26 +308,49 @@ function ReorderAccountsModal({
     };
   }, [open]);
 
-  const moveItem = (index: number, delta: -1 | 1): void => {
-    const target = index + delta;
-    if (target < 0 || target >= items.length) return;
-    setItems((current) => {
-      const copy = [...current];
-      const moved = copy[index];
-      const swapped = copy[target];
-      if (moved === undefined || swapped === undefined) return current;
-      copy[index] = swapped;
-      copy[target] = moved;
-      return copy;
-    });
+  const reorderAccountsInList = (
+    setter: typeof setAssetGroups,
+    groupId: string,
+    fromIndex: number,
+    toIndex: number,
+  ): void => {
+    setter((current) =>
+      current.map((entry) =>
+        entry.group.id === groupId
+          ? { ...entry, accounts: reorderArray(entry.accounts, fromIndex, toIndex) }
+          : entry,
+      ),
+    );
   };
 
+  const totalAccounts =
+    assetGroups.reduce((sum, entry) => sum + entry.accounts.length, 0) +
+    liabilityGroups.reduce((sum, entry) => sum + entry.accounts.length, 0);
+
   const handleSave = (): void => {
-    if (saving || items.length === 0) return;
+    if (saving || totalAccounts === 0) return;
     setSaving(true);
     setError(null);
-    api.accounts
-      .reorder(items.map((acc) => acc.id))
+
+    const orderedGroupIds = [
+      ...assetGroups.map((entry) => entry.group.id),
+      ...liabilityGroups.map((entry) => entry.group.id),
+      ...emptyGroupIds,
+    ];
+    const orderedAccountIds = [
+      ...assetGroups.flatMap((entry) => entry.accounts.map((acc) => acc.id)),
+      ...liabilityGroups.flatMap((entry) => entry.accounts.map((acc) => acc.id)),
+    ];
+
+    const calls: Promise<unknown>[] = [];
+    if (orderedGroupIds.length > 0) {
+      calls.push(api.accounts.reorderGroups(orderedGroupIds));
+    }
+    if (orderedAccountIds.length > 0) {
+      calls.push(api.accounts.reorder(orderedAccountIds));
+    }
+
+    Promise.all(calls)
       .then(() => {
         notifyMutation();
         onClose();
@@ -141,6 +364,10 @@ function ReorderAccountsModal({
   return (
     <ModalSheet open={open} onClose={onClose} title="Modify Account Orders" placement="center">
       <div className="flex flex-col gap-3">
+        <p className="text-xs text-ink-muted">
+          Drag handles or use the arrow buttons to reorder account groups and accounts within each group.
+        </p>
+
         {error !== null ? (
           <div
             role="alert"
@@ -152,57 +379,34 @@ function ReorderAccountsModal({
 
         {loading ? (
           <p className="text-sm text-ink-muted">Loading accounts...</p>
-        ) : items.length === 0 ? (
+        ) : totalAccounts === 0 ? (
           <p className="text-sm text-ink-muted">No accounts to reorder.</p>
         ) : (
-          <ul className="divide-y divide-line overflow-hidden rounded-control border-[1.5px] border-line-strong bg-canvas">
-            {items.map((account, idx) => (
-              <li
-                key={account.id}
-                className={cx(
-                  'flex items-center justify-between gap-2 px-3 py-2',
-                  account.isHidden && 'opacity-65 grayscale',
-                )}
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-ink-muted tabular-nums">
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <span className="truncate text-[13px] font-bold text-ink">{account.name}</span>
-                  </div>
-                  <div className="text-[11px] font-semibold text-ink-muted">
-                    {account.groupName}
-                    {account.isHidden ? ' · Hidden' : ''}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    disabled={idx === 0 || saving}
-                    aria-label={`Move ${account.name} up`}
-                    onClick={() => {
-                      moveItem(idx, -1);
-                    }}
-                  >
-                    <ArrowUp size={15} strokeWidth={1.75} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    disabled={idx === items.length - 1 || saving}
-                    aria-label={`Move ${account.name} down`}
-                    onClick={() => {
-                      moveItem(idx, 1);
-                    }}
-                  >
-                    <ArrowDown size={15} strokeWidth={1.75} aria-hidden="true" />
-                  </Button>
-                </div>
-              </li>
-            ))}
-          </ul>
+          <div className="flex flex-col gap-4">
+            <ReorderableGroupKindSection
+              heading="Assets"
+              groups={assetGroups}
+              disabled={saving}
+              onReorderGroup={(fromIndex, toIndex) => {
+                setAssetGroups((current) => reorderArray(current, fromIndex, toIndex));
+              }}
+              onReorderAccounts={(groupId, fromIndex, toIndex) => {
+                reorderAccountsInList(setAssetGroups, groupId, fromIndex, toIndex);
+              }}
+            />
+
+            <ReorderableGroupKindSection
+              heading="Liabilities"
+              groups={liabilityGroups}
+              disabled={saving}
+              onReorderGroup={(fromIndex, toIndex) => {
+                setLiabilityGroups((current) => reorderArray(current, fromIndex, toIndex));
+              }}
+              onReorderAccounts={(groupId, fromIndex, toIndex) => {
+                reorderAccountsInList(setLiabilityGroups, groupId, fromIndex, toIndex);
+              }}
+            />
+          </div>
         )}
 
         <div className="flex items-center justify-end gap-2 border-t-2 border-line pt-3">
@@ -213,7 +417,7 @@ function ReorderAccountsModal({
             variant="solid"
             tone="available"
             size="sm"
-            disabled={loading || saving || items.length === 0}
+            disabled={loading || saving || totalAccounts === 0}
             onClick={handleSave}
           >
             {saving ? 'Saving...' : 'Save Order'}
@@ -242,6 +446,7 @@ function DeleteAccountModal({
   const [confirming, setConfirming] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -252,6 +457,12 @@ function DeleteAccountModal({
     setWorking(false);
     setError(null);
   }, [open, accounts, initialAccountId]);
+
+  useEffect(() => {
+    if (error !== null) {
+      errorRef.current?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [error]);
 
   const target = useMemo(
     () => accounts.find((acc) => acc.id === selectedId) ?? null,
@@ -295,28 +506,6 @@ function DeleteAccountModal({
   return (
     <ModalSheet open={open} onClose={onClose} title="Delete Account" placement="center">
       <div className="flex flex-col gap-3.5">
-        {error !== null ? (
-          <div
-            role="alert"
-            className="flex flex-col gap-2 rounded-control border-[1.5px] border-expense bg-elevated px-3 py-2.5 text-xs font-semibold text-expense"
-          >
-            <span>{error}</span>
-            {target !== null && !target.isHidden ? (
-              <div>
-                <Button
-                  variant="outline"
-                  tone="warning"
-                  size="sm"
-                  disabled={working}
-                  onClick={handleHideInstead}
-                >
-                  Hide {target.name} Instead
-                </Button>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
         {accounts.length === 0 ? (
           <p className="text-sm text-ink-muted">There are no accounts available to delete.</p>
         ) : (
@@ -359,6 +548,29 @@ function DeleteAccountModal({
             </p>
           </>
         )}
+
+        {error !== null ? (
+          <div
+            ref={errorRef}
+            role="alert"
+            className="flex flex-col gap-2 rounded-control border-[1.5px] border-expense bg-elevated px-3 py-2.5 text-xs font-semibold text-expense"
+          >
+            <span>{error}</span>
+            {target !== null && !target.isHidden ? (
+              <div>
+                <Button
+                  variant="outline"
+                  tone="warning"
+                  size="sm"
+                  disabled={working}
+                  onClick={handleHideInstead}
+                >
+                  Hide {target.name} Instead
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="flex items-center justify-end gap-2 border-t-2 border-line pt-3">
           <Button variant="outline" size="sm" disabled={working} onClick={onClose}>
