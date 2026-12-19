@@ -9,6 +9,7 @@ export const SCHEDULE_CADENCES = [
   'every_week',
   'every_2_weeks',
   'every_4_weeks',
+  'twice_a_month',
   'every_month',
   'end_of_month',
   'every_2_months',
@@ -224,7 +225,7 @@ function weekdayOf(dateStr: string): number {
 }
 
 /**
- * Computes the next scheduled YYYY-MM-DD occurrence for any of the 13 supported repeat cadences.
+ * Computes the next scheduled YYYY-MM-DD occurrence for any of the 14 supported repeat cadences.
  */
 export function nextCadenceDate(
   currentDate: string,
@@ -254,6 +255,13 @@ export function nextCadenceDate(
       return addDays(currentDate, 14);
     case 'every_4_weeks':
       return addDays(currentDate, 28);
+    case 'twice_a_month': {
+      if (day <= 15) {
+        return formatDateParts(year, month, 16);
+      }
+      const nextMonthStr = addMonths(`${pad4(year)}-${pad2(month)}`, 1);
+      return `${nextMonthStr}-01`;
+    }
     case 'every_month':
       return addMonthsClamped(currentDate, 1, anchorDay);
     case 'end_of_month': {

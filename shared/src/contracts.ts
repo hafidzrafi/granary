@@ -45,7 +45,7 @@ export const transactionTypeSchema = z.enum(['income', 'expense', 'transfer'], {
 export type TransactionType = z.infer<typeof transactionTypeSchema>;
 
 export const scheduleCadenceSchema = z.enum(SCHEDULE_CADENCES, {
-  error: 'Repeat cadence must be one of the 13 supported intervals',
+  error: 'Repeat cadence must be one of the 14 supported intervals',
 });
 
 export const themeSchema = z.enum(['dark', 'light', 'system'], {
@@ -72,6 +72,7 @@ export const accountSchema = z.object({
   name: z.string().min(1, { error: 'Account name is required' }),
   currency: z.string().min(1).default('IDR'),
   initialBalance: rupiahSchema,
+  initialBalanceDate: jakartaDateSchema.nullable().optional(),
   isOnBudget: z.boolean(),
   isHidden: z.boolean(),
   sortOrder: z.number().int(),
@@ -86,6 +87,7 @@ export const createAccountSchema = z.object({
   name: z.string().trim().min(1, { error: 'Account name is required' }).max(80),
   currency: z.string().trim().min(1).max(10).default('IDR'),
   initialBalance: rupiahSchema.default(0),
+  initialBalanceDate: jakartaDateSchema.nullable().optional(),
   isOnBudget: z.boolean().optional(),
   isHidden: z.boolean().default(false),
   note: z.string().max(500).default(''),
@@ -96,6 +98,7 @@ export const updateAccountSchema = z.object({
   groupId: uuidSchema.optional(),
   name: z.string().trim().min(1, { error: 'Account name cannot be empty' }).max(80).optional(),
   initialBalance: rupiahSchema.optional(),
+  initialBalanceDate: jakartaDateSchema.nullable().optional(),
   isOnBudget: z.boolean().optional(),
   isHidden: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
@@ -110,6 +113,14 @@ export const reorderAccountsSchema = z.object({
     .max(500, { error: 'At most 500 account IDs are allowed' }),
 });
 export type ReorderAccountsInput = z.infer<typeof reorderAccountsSchema>;
+
+export const reorderAccountGroupsSchema = z.object({
+  orderedIds: z
+    .array(uuidSchema)
+    .min(1, { error: 'At least one account group ID is required' })
+    .max(100, { error: 'At most 100 account group IDs are allowed' }),
+});
+export type ReorderAccountGroupsInput = z.infer<typeof reorderAccountGroupsSchema>;
 
 export const categorySchema = z.object({
   id: uuidSchema,
@@ -452,9 +463,17 @@ export const createBookmarkSchema = bookmarkFieldsSchema.refine(
 );
 export type CreateBookmarkInput = z.infer<typeof createBookmarkSchema>;
 
-export const updateBookmarkSchema = bookmarkFieldsSchema
-  .partial()
-  .extend({
+export const updateBookmarkSchema = z
+  .object({
+    name: z.string().trim().min(1, { error: 'Bookmark name is required' }).max(80).optional(),
+    type: transactionTypeSchema.optional(),
+    accountId: uuidSchema.optional(),
+    toAccountId: uuidSchema.nullable().optional(),
+    categoryId: uuidSchema.nullable().optional(),
+    amount: nonNegativeRupiahSchema.optional(),
+    feeAmount: nonNegativeRupiahSchema.optional(),
+    note: z.string().max(500).optional(),
+    description: z.string().max(2000).optional(),
     sortOrder: z.number().int().optional(),
   })
   .refine(
@@ -478,7 +497,13 @@ export const createNoteSchema = z.object({
 });
 export type CreateNoteInput = z.infer<typeof createNoteSchema>;
 
-export const updateNoteSchema = createNoteSchema.partial();
+export const updateNoteSchema = z.object({
+  noteDate: jakartaDateSchema.optional(),
+  title: z.string().max(120).optional(),
+  body: z.string().max(10_000).optional(),
+  color: z.string().max(32).optional(),
+  isPinned: z.boolean().optional(),
+});
 export type UpdateNoteInput = z.infer<typeof updateNoteSchema>;
 
 export const statsQuerySchema = z.object({

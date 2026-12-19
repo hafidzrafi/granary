@@ -7,8 +7,13 @@ import {
   createTransactionSchema,
   formatValidationError,
   moveMoneySchema,
+  reorderAccountGroupsSchema,
   reorderAccountsSchema,
+  scheduleCadenceSchema,
   transactionQuerySchema,
+  updateAccountSchema,
+  updateBookmarkSchema,
+  updateNoteSchema,
   updateSettingsSchema,
 } from '../src/contracts.js';
 
@@ -191,5 +196,56 @@ describe('Zod 4 shared contracts', () => {
         splits: tooManySplits,
       }).success,
     ).toBe(false);
+  });
+
+  it('preserves omitted fields as undefined on partial updateNoteSchema and updateBookmarkSchema', () => {
+    const notePatch = updateNoteSchema.parse({ isPinned: true });
+    expect(notePatch).toEqual({ isPinned: true });
+    expect(notePatch.title).toBeUndefined();
+    expect(notePatch.body).toBeUndefined();
+    expect(notePatch.color).toBeUndefined();
+    expect(notePatch.noteDate).toBeUndefined();
+
+    const bookmarkPatch = updateBookmarkSchema.parse({ name: 'Updated Coffee' });
+    expect(bookmarkPatch).toEqual({ name: 'Updated Coffee' });
+    expect(bookmarkPatch.amount).toBeUndefined();
+    expect(bookmarkPatch.feeAmount).toBeUndefined();
+    expect(bookmarkPatch.note).toBeUndefined();
+    expect(bookmarkPatch.description).toBeUndefined();
+  });
+
+  it('validates twice_a_month cadence, initialBalanceDate, and reorderAccountGroupsSchema', () => {
+    expect(scheduleCadenceSchema.safeParse('twice_a_month').success).toBe(true);
+    const badCadence = scheduleCadenceSchema.safeParse('weekly_ish');
+    expect(badCadence.success).toBe(false);
+    if (!badCadence.success) {
+      expect(formatValidationError(badCadence.error)).toContain('14 supported intervals');
+    }
+
+    expect(
+      createAccountSchema.safeParse({
+        groupId: GRP_1,
+        name: 'BCA',
+        initialBalance: 1_000_000,
+        initialBalanceDate: '2026-12-01',
+      }).success,
+    ).toBe(true);
+    expect(
+      createAccountSchema.safeParse({
+        groupId: GRP_1,
+        name: 'BCA',
+        initialBalanceDate: null,
+      }).success,
+    ).toBe(true);
+    expect(
+      updateAccountSchema.safeParse({
+        initialBalanceDate: '2026-02-30',
+      }).success,
+    ).toBe(false);
+
+    expect(reorderAccountGroupsSchema.safeParse({ orderedIds: [GRP_1] }).success).toBe(true);
+    expect(reorderAccountGroupsSchema.safeParse({ orderedIds: [] }).success).toBe(false);
+    const tooManyGroups = Array.from({ length: 101 }, () => GRP_1);
+    expect(reorderAccountGroupsSchema.safeParse({ orderedIds: tooManyGroups }).success).toBe(false);
   });
 });

@@ -11,7 +11,7 @@ import {
   remainingDaysInMonth,
 } from '../src/time.js';
 
-describe('time helpers (Asia/Jakarta and 13 repeat cadences)', () => {
+describe('time helpers (Asia/Jakarta and 14 repeat cadences)', () => {
   it('uses Asia/Jakarta constant', () => {
     expect(JAKARTA).toBe('Asia/Jakarta');
   });
@@ -64,9 +64,9 @@ describe('time helpers (Asia/Jakarta and 13 repeat cadences)', () => {
     });
   });
 
-  describe('13 Realbyte repeat cadences', () => {
-    it('exposes exactly 13 cadences without installment cycles', () => {
-      expect(SCHEDULE_CADENCES).toHaveLength(13);
+  describe('14 supported repeat cadences', () => {
+    it('exposes exactly 14 cadences including twice_a_month without installment cycles', () => {
+      expect(SCHEDULE_CADENCES).toHaveLength(14);
       expect(SCHEDULE_CADENCES).toEqual([
         'every_day',
         'weekdays',
@@ -74,6 +74,7 @@ describe('time helpers (Asia/Jakarta and 13 repeat cadences)', () => {
         'every_week',
         'every_2_weeks',
         'every_4_weeks',
+        'twice_a_month',
         'every_month',
         'end_of_month',
         'every_2_months',
@@ -117,6 +118,19 @@ describe('time helpers (Asia/Jakarta and 13 repeat cadences)', () => {
       expect(nextCadenceDate('2024-10-31', 'every_4_months')).toBe('2025-02-28');
       expect(nextCadenceDate('2024-08-31', 'every_6_months')).toBe('2025-02-28');
       expect(nextCadenceDate('2024-02-29', 'annually')).toBe('2025-02-28');
+    });
+
+    it('steps twice_a_month from days 1..15 to the 16th and days 16..31 to the 1st of next month', () => {
+      expect(nextCadenceDate('2026-01-01', 'twice_a_month')).toBe('2026-01-16');
+      expect(nextCadenceDate('2026-01-15', 'twice_a_month')).toBe('2026-01-16');
+      expect(nextCadenceDate('2026-01-16', 'twice_a_month')).toBe('2026-02-01');
+      expect(nextCadenceDate('2026-01-31', 'twice_a_month')).toBe('2026-02-01');
+      expect(nextCadenceDate('2024-02-15', 'twice_a_month')).toBe('2024-02-16');
+      expect(nextCadenceDate('2024-02-16', 'twice_a_month')).toBe('2024-03-01');
+      expect(nextCadenceDate('2024-02-29', 'twice_a_month')).toBe('2024-03-01');
+      expect(nextCadenceDate('2026-12-15', 'twice_a_month')).toBe('2026-12-16');
+      expect(nextCadenceDate('2026-12-16', 'twice_a_month')).toBe('2027-01-01');
+      expect(nextCadenceDate('2026-12-31', 'twice_a_month')).toBe('2027-01-01');
     });
   });
 });
