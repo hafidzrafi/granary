@@ -4,7 +4,7 @@ import { useEntry } from '../../components/layout/AppShell';
 import { AmountText } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
-import { RibbonBadge } from '../../components/ui/RibbonBadge';
+import { RupiahInput } from '../../components/ui/RupiahInput';
 import { api, errorMessage, type BudgetTargetRecord } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { formatRupiah } from '../../lib/format';
@@ -34,21 +34,6 @@ function parseYearFromMonth(month: string): number {
   return Number.isInteger(parsed) && parsed >= 1970 && parsed <= 9999 ? parsed : new Date().getFullYear();
 }
 
-function parseRupiahInput(raw: string): { ok: true; value: number | null } | { ok: false; message: string } {
-  const cleaned = raw.replaceAll(/[\s.,_]/g, '').trim();
-  if (cleaned === '') {
-    return { ok: true, value: null };
-  }
-  if (!/^\d+$/.test(cleaned)) {
-    return { ok: false, message: 'Enter whole Rupiah digits only (0 or greater).' };
-  }
-  const num = Number(cleaned);
-  if (!Number.isSafeInteger(num) || num < 0) {
-    return { ok: false, message: 'Amount exceeds safe integer Rupiah limits.' };
-  }
-  return { ok: true, value: num };
-}
-
 function monthKeyFor(year: number, monthIndex: number): string {
   return `${String(year).padStart(4, '0')}-${String(monthIndex + 1).padStart(2, '0')}`;
 }
@@ -69,8 +54,8 @@ export function BudgetSettingModal({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
   const [year, setYear] = useState<number>(() => parseYearFromMonth(month));
   const [localTargets, setLocalTargets] = useState<readonly BudgetTargetRecord[]>(targets);
-  const [defaultDraft, setDefaultDraft] = useState<string>('');
-  const [monthDrafts, setMonthDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [defaultDraft, setDefaultDraft] = useState<number | null>(null);
+  const [monthDrafts, setMonthDrafts] = useState<Readonly<Record<string, number | null>>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -135,21 +120,16 @@ export function BudgetSettingModal({
     hydratedScopeRef.current = scopeKey;
 
     const defVal = targetMapForCategory.get('DEFAULT');
-    setDefaultDraft(defVal === undefined ? '' : String(defVal));
+    setDefaultDraft(defVal ?? null);
 
-    const nextDrafts: Record<string, string> = {};
+    const nextDrafts: Record<string, number | null> = {};
     for (const key of yearMonthKeys) {
       const val = targetMapForCategory.get(key);
-      nextDrafts[key] = val === undefined ? '' : String(val);
+      nextDrafts[key] = val ?? null;
     }
     setMonthDrafts(nextDrafts);
     setError(null);
   }, [open, selectedCategoryId, year, targetMapForCategory, yearMonthKeys]);
-
-  const selectedCategory = useMemo(
-    () => categories.find((c) => c.categoryId === selectedCategoryId) ?? null,
-    [categories, selectedCategoryId],
-  );
 
   const savedDefault = targetMapForCategory.get('DEFAULT');
 
@@ -168,19 +148,13 @@ export function BudgetSettingModal({
     );
   };
 
-  const handleSaveKey = async (monthKey: string, rawValue: string): Promise<void> => {
+  const handleSaveKey = async (monthKey: string, nextValue: number | null): Promise<void> => {
     if (selectedCategoryId === '') return;
     setError(null);
     setStatusNote(null);
 
-    const parsed = parseRupiahInput(rawValue);
-    if (!parsed.ok) {
-      setError(parsed.message);
-      return;
-    }
-
     const existing = targetMapForCategory.get(monthKey);
-    if (parsed.value === null) {
+    if (nextValue === null) {
       if (existing === undefined) {
         return;
       }
@@ -189,9 +163,9 @@ export function BudgetSettingModal({
         await api.budget.deleteTarget(selectedCategoryId, monthKey);
         removeLocalTarget(selectedCategoryId, monthKey);
         if (monthKey === 'DEFAULT') {
-          setDefaultDraft('');
+          setDefaultDraft(null);
         } else {
-          setMonthDrafts((prev) => ({ ...prev, [monthKey]: '' }));
+          setMonthDrafts((prev) => ({ ...prev, [monthKey]: null }));
         }
         notifyMutation();
         onSaved?.();
@@ -208,13 +182,13 @@ export function BudgetSettingModal({
     try {
       const saved = await api.budget.upsertTarget(selectedCategoryId, {
         monthKey,
-        targetAmount: parsed.value,
+        targetAmount: nextValue,
       });
       upsertLocalTarget(saved);
       if (monthKey === 'DEFAULT') {
-        setDefaultDraft(String(saved.targetAmount));
+        setDefaultDraft(saved.targetAmount);
       } else {
-        setMonthDrafts((prev) => ({ ...prev, [monthKey]: String(saved.targetAmount) }));
+        setMonthDrafts((prev) => ({ ...prev, [monthKey]: saved.targetAmount }));
       }
       notifyMutation();
       onSaved?.();
@@ -240,9 +214,9 @@ export function BudgetSettingModal({
       await api.budget.deleteTarget(selectedCategoryId, monthKey);
       removeLocalTarget(selectedCategoryId, monthKey);
       if (monthKey === 'DEFAULT') {
-        setDefaultDraft('');
+        setDefaultDraft(null);
       } else {
-        setMonthDrafts((prev) => ({ ...prev, [monthKey]: '' }));
+        setMonthDrafts((prev) => ({ ...prev, [monthKey]: null }));
       }
       notifyMutation();
       onSaved?.();
@@ -261,25 +235,15 @@ export function BudgetSettingModal({
 
     const ops: Array<{ monthKey: string; nextValue: number | null; prevValue: number | undefined }> = [];
 
-    const parsedDefault = parseRupiahInput(defaultDraft);
-    if (!parsedDefault.ok) {
-      setError(`Default budget: ${parsedDefault.message}`);
-      return;
-    }
-    if (parsedDefault.value !== (savedDefault ?? null)) {
-      ops.push({ monthKey: 'DEFAULT', nextValue: parsedDefault.value, prevValue: savedDefault });
+    if (defaultDraft !== (savedDefault ?? null)) {
+      ops.push({ monthKey: 'DEFAULT', nextValue: defaultDraft, prevValue: savedDefault });
     }
 
     for (const key of yearMonthKeys) {
-      const raw = monthDrafts[key] ?? '';
-      const parsed = parseRupiahInput(raw);
-      if (!parsed.ok) {
-        setError(`${key}: ${parsed.message}`);
-        return;
-      }
+      const draftVal = monthDrafts[key] ?? null;
       const prev = targetMapForCategory.get(key);
-      if (parsed.value !== (prev ?? null)) {
-        ops.push({ monthKey: key, nextValue: parsed.value, prevValue: prev });
+      if (draftVal !== (prev ?? null)) {
+        ops.push({ monthKey: key, nextValue: draftVal, prevValue: prev });
       }
     }
 
@@ -315,12 +279,11 @@ export function BudgetSettingModal({
   };
 
   const isDirty = useMemo(() => {
-    const defParsed = parseRupiahInput(defaultDraft);
-    if (!defParsed.ok || defParsed.value !== (savedDefault ?? null)) return true;
+    if (defaultDraft !== (savedDefault ?? null)) return true;
     for (const key of yearMonthKeys) {
-      const parsed = parseRupiahInput(monthDrafts[key] ?? '');
+      const draftVal = monthDrafts[key] ?? null;
       const saved = targetMapForCategory.get(key) ?? null;
-      if (!parsed.ok || parsed.value !== saved) return true;
+      if (draftVal !== saved) return true;
     }
     return false;
   }, [defaultDraft, savedDefault, yearMonthKeys, monthDrafts, targetMapForCategory]);
@@ -351,29 +314,22 @@ export function BudgetSettingModal({
             <label htmlFor={categorySelectId} className="text-xs font-bold text-ink-muted">
               Expense Category
             </label>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <select
-                id={categorySelectId}
-                value={selectedCategoryId}
-                onChange={(event) => {
-                  setSelectedCategoryId(event.target.value);
-                  setStatusNote(null);
-                }}
-                className="min-h-11 flex-1 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
-              >
-                {categories.map((cat) => (
-                  <option key={cat.categoryId} value={cat.categoryId}>
-                    {cat.name}
-                    {cat.isArchived === true ? ' (Archived)' : ''}
-                  </option>
-                ))}
-              </select>
-              {selectedCategory !== null ? (
-                <RibbonBadge colorKey={selectedCategory.categoryId} archived={selectedCategory.isArchived === true}>
-                  {selectedCategory.name}
-                </RibbonBadge>
-              ) : null}
-            </div>
+            <select
+              id={categorySelectId}
+              value={selectedCategoryId}
+              onChange={(event) => {
+                setSelectedCategoryId(event.target.value);
+                setStatusNote(null);
+              }}
+              className="min-h-11 w-full rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
+            >
+              {categories.map((cat) => (
+                <option key={cat.categoryId} value={cat.categoryId}>
+                  {cat.name}
+                  {cat.isArchived === true ? ' (Archived)' : ''}
+                </option>
+              ))}
+            </select>
           </div>
 
           <section className="flex flex-col gap-2 rounded-card border-2 border-line bg-canvas p-3.5">
@@ -392,25 +348,19 @@ export function BudgetSettingModal({
             </div>
 
             <div className="mt-1 flex flex-wrap items-center gap-2">
-              <div className="relative flex min-w-[11rem] flex-1 items-center">
-                <span className="pointer-events-none absolute left-3 font-mono text-xs font-semibold text-ink-muted">
-                  Rp
-                </span>
-                <input
-                  id={defaultInputId}
-                  type="text"
-                  inputMode="numeric"
-                  aria-label="Default monthly budget in Rupiah"
-                  value={defaultDraft}
-                  placeholder="0"
-                  onChange={(event) => {
-                    setDefaultDraft(event.target.value);
-                    setError(null);
-                    setStatusNote(null);
-                  }}
-                  className="min-h-11 w-full rounded-control border-[1.5px] border-line-strong bg-surface pr-3 pl-9 font-mono text-sm font-semibold text-ink tabular-nums"
-                />
-              </div>
+              <RupiahInput
+                id={defaultInputId}
+                aria-label="Default monthly budget in Rupiah"
+                value={defaultDraft}
+                allowEmpty
+                placeholder="0"
+                onChange={(nextValue) => {
+                  setDefaultDraft(nextValue);
+                  setError(null);
+                  setStatusNote(null);
+                }}
+                className="min-w-[11rem] flex-1"
+              />
               <Button
                 variant="solid"
                 tone="available"
@@ -482,9 +432,9 @@ export function BudgetSettingModal({
               {yearMonthKeys.map((key, idx) => {
                 const label = `${MONTH_SHORT[idx] ?? ''} ${String(year)}`;
                 const savedVal = targetMapForCategory.get(key);
-                const draftVal = monthDrafts[key] ?? '';
+                const draftVal = monthDrafts[key] ?? null;
                 const isActiveMonth = key === month;
-                const rowChanged = draftVal !== (savedVal === undefined ? '' : String(savedVal));
+                const rowChanged = draftVal !== (savedVal ?? null);
 
                 return (
                   <div
@@ -513,25 +463,23 @@ export function BudgetSettingModal({
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <div className="relative flex flex-1 items-center">
-                        <span className="pointer-events-none absolute left-2.5 font-mono text-[11px] font-semibold text-ink-muted">
-                          Rp
-                        </span>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          aria-label={`${label} budget override in Rupiah`}
-                          value={draftVal}
-                          placeholder={savedDefault !== undefined ? String(savedDefault) : 'Default'}
-                          onChange={(event) => {
-                            const next = event.target.value;
-                            setMonthDrafts((prev) => ({ ...prev, [key]: next }));
-                            setError(null);
-                            setStatusNote(null);
-                          }}
-                          className="min-h-11 w-full rounded-control border-[1.5px] border-line-strong bg-surface pr-2.5 pl-8 font-mono text-xs font-semibold text-ink tabular-nums md:min-h-9"
-                        />
-                      </div>
+                      <RupiahInput
+                        compact
+                        allowEmpty
+                        aria-label={`${label} budget override in Rupiah`}
+                        value={draftVal}
+                        placeholder={
+                          savedDefault !== undefined
+                            ? formatRupiah(savedDefault, { withPrefix: false })
+                            : 'Default'
+                        }
+                        onChange={(nextValue) => {
+                          setMonthDrafts((prev) => ({ ...prev, [key]: nextValue }));
+                          setError(null);
+                          setStatusNote(null);
+                        }}
+                        className="min-w-0 flex-1"
+                      />
 
                       {rowChanged ? (
                         <Button

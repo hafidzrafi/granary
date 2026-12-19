@@ -133,7 +133,7 @@ export function CategoryPicker({
                     parent.isArchived && 'opacity-65 grayscale',
                   )}
                 >
-                  <RibbonBadge colorKey={parent.id} archived={parent.isArchived}>
+                  <RibbonBadge colorKey={parent.id} colorName={parent.icon || null} archived={parent.isArchived}>
                     {parent.name}
                   </RibbonBadge>
                   {hasChildren ? (
@@ -193,7 +193,11 @@ export function CategoryPicker({
                         child.isArchived && 'opacity-65 grayscale',
                       )}
                     >
-                      <RibbonBadge colorKey={activeParent.id} archived={child.isArchived}>
+                      <RibbonBadge
+                        colorKey={activeParent.id}
+                        colorName={child.icon || activeParent.icon || null}
+                        archived={child.isArchived}
+                      >
                         {child.name}
                       </RibbonBadge>
                       {isSelected ? (

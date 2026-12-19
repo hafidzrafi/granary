@@ -53,7 +53,7 @@ function SummaryRingGauge({ label, total, tone, categories, active, onSelect }: 
       const length = (cat.amount / total) * RING_CIRCUMFERENCE;
       result.push({
         key: cat.categoryId ?? cat.name,
-        stroke: ribbonColorFor(cat.categoryId ?? cat.name),
+        stroke: ribbonColorFor(cat.categoryId ?? cat.name, cat.icon || null),
         dashArray: `${length.toFixed(2)} ${RING_CIRCUMFERENCE.toFixed(2)}`,
         dashOffset: -consumed,
       });
@@ -412,7 +412,9 @@ function CategoryBreakdownList({ categories, tone, emptyText }: CategoryBreakdow
             <div key={cat.categoryId ?? cat.name} className="flex flex-col gap-2 px-4 py-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <RibbonBadge colorKey={cat.categoryId ?? cat.name}>{cat.name}</RibbonBadge>
+                  <RibbonBadge colorKey={cat.categoryId ?? cat.name} colorName={cat.icon || null}>
+                    {cat.name}
+                  </RibbonBadge>
                   <span className="font-mono text-xs text-ink-muted tabular-nums">
                     {cat.transactionCount} tx
                   </span>

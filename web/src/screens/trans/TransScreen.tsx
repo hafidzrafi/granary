@@ -1,12 +1,13 @@
 import { addMonths, jakartaMonth } from '@granary/shared';
 import { ChevronLeft, ChevronRight, Search, SlidersHorizontal } from 'lucide-react';
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { EntryPanel } from '../../components/entry/EntryPanel';
 import { useEntry } from '../../components/layout/AppShell';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
 import { cx } from '../../lib/cx';
 import { formatMonthLabel } from '../../lib/format';
+import { useIsDesktop } from '../../lib/useIsDesktop';
 import { FilterScreen } from '../search/FilterScreen';
 import { SearchDrawer } from '../search/SearchDrawer';
 import { CalendarView } from './CalendarView';
@@ -25,33 +26,22 @@ const SUB_TABS: readonly { readonly id: TransSubTab; readonly label: string }[] 
   { id: 'note', label: 'Note' },
 ];
 
-const DESKTOP_MEDIA = '(min-width: 768px)';
-
-function subscribeDesktop(callback: () => void): () => void {
-  if (typeof window === 'undefined') return () => {};
-  const mq = window.matchMedia(DESKTOP_MEDIA);
-  mq.addEventListener('change', callback);
-  return () => {
-    mq.removeEventListener('change', callback);
-  };
-}
-
-function getDesktopSnapshot(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia(DESKTOP_MEDIA).matches;
-}
-
-function useIsDesktop(): boolean {
-  return useSyncExternalStore(subscribeDesktop, getDesktopSnapshot, () => true);
-}
-
 export function TransScreen() {
-  const { request, openEntry, closeEntry } = useEntry();
+  const { request, openEntry, closeEntry, setFabSuppressed } = useEntry();
   const isDesktop = useIsDesktop();
 
   const [month, setMonth] = useState<string>(() => jakartaMonth());
   const [subTab, setSubTab] = useState<TransSubTab>('daily');
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+
+  useEffect(() => {
+    if (subTab !== 'note') return undefined;
+    setFabSuppressed(true);
+    return () => {
+      setFabSuppressed(false);
+    };
+  }, [subTab, setFabSuppressed]);
 
   const year = Number(month.slice(0, 4));
   const monthPart = month.slice(5, 7);
@@ -132,7 +122,7 @@ export function TransScreen() {
           <div
             role="tablist"
             aria-label="Transactions views"
-            className="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 md:order-2 md:w-auto md:gap-1.5 md:pb-0"
+            className="order-3 flex w-full items-center gap-1 md:order-2 md:w-auto md:gap-1.5"
           >
             {SUB_TABS.map((tab) => {
               const active = tab.id === subTab;
@@ -146,7 +136,7 @@ export function TransScreen() {
                     setSubTab(tab.id);
                   }}
                   className={cx(
-                    'min-h-11 shrink-0 cursor-pointer rounded-full border-[1.5px] px-2.5 text-xs font-bold md:min-h-8 md:px-3',
+                    'min-h-11 flex-auto cursor-pointer whitespace-nowrap rounded-full border-[1.5px] px-1.5 text-center text-[11px] font-bold sm:text-xs md:min-h-8 md:flex-none md:px-3',
                     'transition-[border-color,background-color] duration-120 ease-out',
                     active
                       ? 'border-keyline bg-fill-warning text-ribbon-ink'
@@ -217,6 +207,8 @@ export function TransScreen() {
         onClose={closeEntry}
         title={request?.mode === 'edit' ? 'Edit Entry' : 'New Entry'}
         placement={isDesktop ? 'side' : 'center'}
+        mobilePresentation="fullscreen"
+        compactHeader
       >
         {showSheetInspector ? <EntryPanel variant="sheet" /> : null}
       </ModalSheet>

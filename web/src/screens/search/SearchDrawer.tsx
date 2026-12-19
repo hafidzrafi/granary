@@ -5,6 +5,7 @@ import { AmountText } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
 import { RibbonBadge } from '../../components/ui/RibbonBadge';
+import { RupiahInput } from '../../components/ui/RupiahInput';
 import {
   api,
   errorMessage,
@@ -30,8 +31,8 @@ interface FilterState {
   readonly to: string;
   readonly accountId: string;
   readonly categoryId: string;
-  readonly minAmount: string;
-  readonly maxAmount: string;
+  readonly minAmount: number | null;
+  readonly maxAmount: number | null;
   readonly tag: string;
 }
 
@@ -41,8 +42,8 @@ const EMPTY_FILTERS: FilterState = {
   to: '',
   accountId: '',
   categoryId: '',
-  minAmount: '',
-  maxAmount: '',
+  minAmount: null,
+  maxAmount: null,
   tag: '',
 };
 
@@ -53,25 +54,20 @@ interface CategoryOption {
   readonly isArchived: boolean;
 }
 
-function parseOptionalRupiah(raw: string): { ok: true; value: number | undefined } | { ok: false; message: string } {
-  const cleaned = raw.replaceAll(/[\s.,_]/g, '').trim();
-  if (cleaned === '') return { ok: true, value: undefined };
-  if (!/^\d+$/.test(cleaned)) {
-    return { ok: false, message: 'Amount filter must contain digits only.' };
-  }
-  const parsed = Number(cleaned);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    return { ok: false, message: 'Amount filter exceeds safe Rupiah range.' };
-  }
-  return { ok: true, value: parsed };
+interface SearchCategoryMeta {
+  readonly name: string;
+  readonly fullName: string;
+  readonly colorKey: string;
+  readonly colorName: string | null;
+  readonly isArchived: boolean;
 }
 
 function buildCategoryMaps(nodes: readonly CategoryTreeNode[]): {
   options: readonly CategoryOption[];
-  byId: ReadonlyMap<string, { name: string; fullName: string; isArchived: boolean }>;
+  byId: ReadonlyMap<string, SearchCategoryMeta>;
 } {
   const options: CategoryOption[] = [];
-  const byId = new Map<string, { name: string; fullName: string; isArchived: boolean }>();
+  const byId = new Map<string, SearchCategoryMeta>();
 
   for (const parent of nodes) {
     options.push({
@@ -80,7 +76,13 @@ function buildCategoryMaps(nodes: readonly CategoryTreeNode[]): {
       type: parent.type,
       isArchived: parent.isArchived,
     });
-    byId.set(parent.id, { name: parent.name, fullName: parent.name, isArchived: parent.isArchived });
+    byId.set(parent.id, {
+      name: parent.name,
+      fullName: parent.name,
+      colorKey: parent.id,
+      colorName: parent.icon || null,
+      isArchived: parent.isArchived,
+    });
 
     for (const child of parent.children) {
       const fullName = `${parent.name} > ${child.name}`;
@@ -93,6 +95,8 @@ function buildCategoryMaps(nodes: readonly CategoryTreeNode[]): {
       byId.set(child.id, {
         name: child.name,
         fullName,
+        colorKey: parent.id,
+        colorName: child.icon || parent.icon || null,
         isArchived: child.isArchived || parent.isArchived,
       });
     }
@@ -164,16 +168,10 @@ export function SearchDrawer({ open, onClose, onSelectTx }: SearchDrawerProps) {
       return { ok: false, message: 'Start date must be on or before end date.' };
     }
 
-    const minParsed = parseOptionalRupiah(debouncedFilters.minAmount);
-    if (!minParsed.ok) return minParsed;
-
-    const maxParsed = parseOptionalRupiah(debouncedFilters.maxAmount);
-    if (!maxParsed.ok) return maxParsed;
-
     if (
-      minParsed.value !== undefined &&
-      maxParsed.value !== undefined &&
-      minParsed.value > maxParsed.value
+      debouncedFilters.minAmount !== null &&
+      debouncedFilters.maxAmount !== null &&
+      debouncedFilters.minAmount > debouncedFilters.maxAmount
     ) {
       return { ok: false, message: 'Minimum amount cannot exceed maximum amount.' };
     }
@@ -189,8 +187,8 @@ export function SearchDrawer({ open, onClose, onSelectTx }: SearchDrawerProps) {
         to: debouncedFilters.to === '' ? undefined : debouncedFilters.to,
         accountId: debouncedFilters.accountId === '' ? undefined : debouncedFilters.accountId,
         categoryId: debouncedFilters.categoryId === '' ? undefined : debouncedFilters.categoryId,
-        minAmount: minParsed.value,
-        maxAmount: maxParsed.value,
+        minAmount: debouncedFilters.minAmount ?? undefined,
+        maxAmount: debouncedFilters.maxAmount ?? undefined,
         tag: trimmedTag === '' ? undefined : trimmedTag,
         limit: 50,
       },
@@ -259,7 +257,7 @@ export function SearchDrawer({ open, onClose, onSelectTx }: SearchDrawerProps) {
     if (filters.from !== '' || filters.to !== '') count += 1;
     if (filters.accountId !== '') count += 1;
     if (filters.categoryId !== '') count += 1;
-    if (filters.minAmount.trim() !== '' || filters.maxAmount.trim() !== '') count += 1;
+    if (filters.minAmount !== null || filters.maxAmount !== null) count += 1;
     if (filters.tag.trim() !== '') count += 1;
     return count;
   }, [filters]);
@@ -474,17 +472,14 @@ export function SearchDrawer({ open, onClose, onSelectTx }: SearchDrawerProps) {
                 <label htmlFor={minAmountId} className="text-xs font-bold text-ink-muted">
                   Min Amount (Rp)
                 </label>
-                <input
+                <RupiahInput
                   id={minAmountId}
-                  type="text"
-                  inputMode="numeric"
+                  allowEmpty
                   value={filters.minAmount}
                   placeholder="0"
-                  onChange={(event) => {
-                    const value = event.target.value;
+                  onChange={(value) => {
                     setFilters((prev) => ({ ...prev, minAmount: value }));
                   }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-surface px-3 font-mono text-xs font-semibold text-ink tabular-nums"
                 />
               </div>
 
@@ -492,17 +487,14 @@ export function SearchDrawer({ open, onClose, onSelectTx }: SearchDrawerProps) {
                 <label htmlFor={maxAmountId} className="text-xs font-bold text-ink-muted">
                   Max Amount (Rp)
                 </label>
-                <input
+                <RupiahInput
                   id={maxAmountId}
-                  type="text"
-                  inputMode="numeric"
+                  allowEmpty
                   value={filters.maxAmount}
                   placeholder="Any"
-                  onChange={(event) => {
-                    const value = event.target.value;
+                  onChange={(value) => {
                     setFilters((prev) => ({ ...prev, maxAmount: value }));
                   }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-surface px-3 font-mono text-xs font-semibold text-ink tabular-nums"
                 />
               </div>
             </div>
@@ -537,17 +529,17 @@ export function SearchDrawer({ open, onClose, onSelectTx }: SearchDrawerProps) {
 
         {summary !== null ? (
           <div className="grid grid-cols-3 gap-2 rounded-card border-2 border-line bg-canvas p-2.5 text-center">
-            <div>
+            <div className="min-w-0">
               <div className="text-[11px] font-bold text-ink-muted">Income</div>
-              <AmountText amount={summary.income} tone="income" size="row" />
+              <AmountText amount={summary.income} tone="income" size="row" className="block max-w-full truncate" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-[11px] font-bold text-ink-muted">Expenses</div>
-              <AmountText amount={summary.expenses} tone="expense" size="row" />
+              <AmountText amount={summary.expenses} tone="expense" size="row" className="block max-w-full truncate" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="text-[11px] font-bold text-ink-muted">Net</div>
-              <AmountText amount={summary.total} tone="auto" signed size="row" />
+              <AmountText amount={summary.total} tone="auto" signed size="row" className="block max-w-full truncate" />
             </div>
           </div>
         ) : null}
@@ -634,7 +626,8 @@ export function SearchDrawer({ open, onClose, onSelectTx }: SearchDrawerProps) {
                         </RibbonBadge>
                       ) : (
                         <RibbonBadge
-                          colorKey={tx.categoryId ?? 'uncategorized'}
+                          colorKey={categoryMeta?.colorKey ?? tx.categoryId ?? 'uncategorized'}
+                          colorName={categoryMeta?.colorName ?? null}
                           archived={categoryMeta?.isArchived === true}
                         >
                           {categoryMeta?.name ?? 'Uncategorized'}

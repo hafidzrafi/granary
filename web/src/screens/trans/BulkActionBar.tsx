@@ -217,9 +217,9 @@ export function BulkActionBar({
       <div
         role="region"
         aria-label="Bulk transaction actions"
-        className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 border-t-2 border-keyline bg-rail px-4 py-2.5 md:px-5"
+        className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-30 flex flex-col gap-1.5 border-t-2 border-keyline bg-rail px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-2 md:sticky md:bottom-0 md:px-5 md:py-2.5"
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between gap-2 sm:justify-start">
           <span className="rounded-full border-[1.5px] border-keyline bg-fill-warning px-2.5 py-0.5 font-mono text-xs font-semibold text-ribbon-ink tabular-nums">
             {countLabel}
           </span>
@@ -234,56 +234,61 @@ export function BulkActionBar({
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="grid grid-cols-5 gap-1 sm:flex sm:flex-wrap sm:items-center sm:gap-1.5">
           <Button
             variant="outline"
             size="sm"
+            className="flex-col gap-0.5 px-1 py-1 text-[10px] sm:flex-row sm:gap-1.5 sm:px-3 sm:text-xs"
             onClick={() => {
               openMode('update_date');
             }}
           >
-            <Calendar size={15} strokeWidth={1.75} aria-hidden="true" />
+            <Calendar size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>Date</span>
           </Button>
           <Button
             variant="outline"
             size="sm"
+            className="flex-col gap-0.5 px-1 py-1 text-[10px] sm:flex-row sm:gap-1.5 sm:px-3 sm:text-xs"
             onClick={() => {
               openMode('update_category');
             }}
           >
-            <Tag size={15} strokeWidth={1.75} aria-hidden="true" />
+            <Tag size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>Category</span>
           </Button>
           <Button
             variant="outline"
             size="sm"
+            className="flex-col gap-0.5 px-1 py-1 text-[10px] sm:flex-row sm:gap-1.5 sm:px-3 sm:text-xs"
             onClick={() => {
               openMode('update_account');
             }}
           >
-            <Wallet size={15} strokeWidth={1.75} aria-hidden="true" />
+            <Wallet size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>Account</span>
           </Button>
           <Button
             variant="outline"
             size="sm"
+            className="flex-col gap-0.5 px-1 py-1 text-[10px] sm:flex-row sm:gap-1.5 sm:px-3 sm:text-xs"
             onClick={() => {
               openMode('update_note');
             }}
           >
-            <FileText size={15} strokeWidth={1.75} aria-hidden="true" />
+            <FileText size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>Note</span>
           </Button>
           <Button
             variant="solid"
             tone="expense"
             size="sm"
+            className="flex-col gap-0.5 px-1 py-1 text-[10px] sm:flex-row sm:gap-1.5 sm:px-3 sm:text-xs"
             onClick={() => {
               openMode('delete');
             }}
           >
-            <Trash2 size={15} strokeWidth={1.75} aria-hidden="true" />
+            <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>Delete</span>
           </Button>
         </div>

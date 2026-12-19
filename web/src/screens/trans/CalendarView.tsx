@@ -8,7 +8,7 @@ import {
   type CalendarResult,
 } from '../../lib/api';
 import { cx } from '../../lib/cx';
-import { formatMonthLabel, formatRupiah } from '../../lib/format';
+import { formatCompactRupiah, formatMonthLabel, formatRupiah } from '../../lib/format';
 import { useEntry } from '../../components/layout/AppShell';
 import { Button } from '../../components/ui/Button';
 import { StatCard } from '../../components/ui/Card';
@@ -54,10 +54,6 @@ function buildMonthGrid(month: string): CalendarCell[] {
   }
 
   return cells;
-}
-
-function formatCompactFigure(amount: number): string {
-  return formatRupiah(amount, { withPrefix: false });
 }
 
 export function CalendarView({ month, onSelectTx }: CalendarViewProps) {
@@ -110,14 +106,14 @@ export function CalendarView({ month, onSelectTx }: CalendarViewProps) {
         <section
           aria-label="Calendar monthly summary"
           aria-busy={state.status === 'loading'}
-          className="grid grid-cols-3 gap-2.5 border-b-2 border-line px-4 py-3 md:px-5"
+          className="grid grid-cols-3 gap-1.5 border-b-2 border-line px-3 py-2.5 sm:gap-2.5 md:px-5"
         >
-          <StatCard label="Income" amount={activeData?.summary.income ?? 0} tone="income" />
-          <StatCard label="Expenses" amount={activeData?.summary.expenses ?? 0} tone="expense" />
-          <StatCard label="Total" amount={activeData?.summary.total ?? 0} tone="neutral" />
+          <StatCard compact label="Income" amount={activeData?.summary.income ?? 0} tone="income" />
+          <StatCard compact label="Expenses" amount={activeData?.summary.expenses ?? 0} tone="expense" />
+          <StatCard compact label="Total" amount={activeData?.summary.total ?? 0} tone="neutral" />
         </section>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-5">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 pb-24 sm:p-4 sm:pb-24 md:p-5 md:pb-5">
           {state.status === 'loading' ? (
             <p className="py-4 text-sm text-ink-muted" aria-live="polite">
               Loading calendar for {formatMonthLabel(month)}...
@@ -185,7 +181,7 @@ export function CalendarView({ month, onSelectTx }: CalendarViewProps) {
                         setSelection({ month, date: dateStr });
                       }}
                       className={cx(
-                        'flex min-h-[72px] min-w-0 cursor-pointer flex-col items-stretch justify-between border-r border-b border-line p-1.5 text-left transition-colors duration-120 ease-out md:min-h-[88px] md:p-2',
+                        'flex min-h-[72px] min-w-0 cursor-pointer flex-col items-stretch justify-between border-r border-b border-line p-1 text-left text-[10px] transition-colors duration-120 ease-out sm:p-2 sm:text-[11px] md:min-h-[88px]',
                         isSelected
                           ? 'bg-elevated ring-2 ring-keyline ring-inset'
                           : 'bg-surface hover:bg-elevated/70',
@@ -212,12 +208,12 @@ export function CalendarView({ month, onSelectTx }: CalendarViewProps) {
                       <div className="mt-1 flex min-w-0 flex-col gap-0.5 text-right font-mono text-[10px] leading-tight font-semibold tabular-nums sm:text-[11px]">
                         {hasIncome ? (
                           <span className="truncate text-income">
-                            {formatCompactFigure(aggregate.income)}
+                            {formatCompactRupiah(aggregate.income)}
                           </span>
                         ) : null}
                         {hasExpense ? (
                           <span className="truncate text-expense">
-                            {formatCompactFigure(aggregate.expenses)}
+                            {formatCompactRupiah(aggregate.expenses)}
                           </span>
                         ) : null}
                       </div>

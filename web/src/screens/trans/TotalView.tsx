@@ -178,11 +178,11 @@ export function TotalView({ month }: TotalViewProps) {
 
   if (loading && data === null) {
     return (
-      <div className="flex flex-col gap-3 p-4 md:p-5" role="status" aria-live="polite">
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-          <div className="h-[72px] rounded-card border-2 border-line bg-surface" />
-          <div className="h-[72px] rounded-card border-2 border-line bg-surface" />
-          <div className="h-[72px] rounded-card border-2 border-line bg-surface" />
+      <div className="flex flex-col gap-3 p-4 pb-24 md:p-5 md:pb-6" role="status" aria-live="polite">
+        <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+          <div className="h-[64px] rounded-card border-2 border-line bg-surface" />
+          <div className="h-[64px] rounded-card border-2 border-line bg-surface" />
+          <div className="h-[64px] rounded-card border-2 border-line bg-surface" />
         </div>
         <div className="h-32 rounded-card border-2 border-line bg-surface" />
         <div className="h-56 rounded-card border-2 border-line bg-surface" />
@@ -221,17 +221,17 @@ export function TotalView({ month }: TotalViewProps) {
   const previousBarWidth = Math.round((previousExpenses / maxComparison) * 100);
 
   return (
-    <div className="flex flex-col gap-4 p-4 md:p-5">
+    <div className="flex flex-col gap-4 p-4 pb-24 md:p-5 md:pb-6">
       {error !== null ? (
         <p role="alert" className="rounded-control border-[1.5px] border-expense bg-surface px-3 py-2 text-xs font-bold text-expense">
           {error}
         </p>
       ) : null}
 
-      <section aria-label="Monthly totals" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-        <StatCard label="Income" amount={data.currentSummary.income} tone="income" />
-        <StatCard label="Expenses" amount={data.currentSummary.expenses} tone="expense" />
-        <StatCard label="Total" amount={data.currentSummary.total} tone="auto" signed />
+      <section aria-label="Monthly totals" className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+        <StatCard compact label="Income" amount={data.currentSummary.income} tone="income" />
+        <StatCard compact label="Expenses" amount={data.currentSummary.expenses} tone="expense" />
+        <StatCard compact label="Total" amount={data.currentSummary.total} tone="auto" signed />
       </section>
 
       <Card className="flex flex-col gap-3">
@@ -370,7 +370,11 @@ export function TotalView({ month }: TotalViewProps) {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <RibbonBadge colorKey={row.envelope.categoryId} archived={row.envelope.isArchived}>
+                      <RibbonBadge
+                        colorKey={row.envelope.categoryId}
+                        colorName={row.envelope.icon || null}
+                        archived={row.envelope.isArchived}
+                      >
                         {row.envelope.name}
                       </RibbonBadge>
                       {row.hasMonthOverride ? (
@@ -446,7 +450,11 @@ export function TotalView({ month }: TotalViewProps) {
             <div className="flex flex-col divide-y divide-line">
               {unbudgetedSpendingRows.map(({ envelope, spent }) => (
                 <div key={envelope.categoryId} className="flex min-h-11 items-center justify-between gap-2 py-1.5">
-                  <RibbonBadge colorKey={envelope.categoryId} archived={envelope.isArchived}>
+                  <RibbonBadge
+                    colorKey={envelope.categoryId}
+                    colorName={envelope.icon || null}
+                    archived={envelope.isArchived}
+                  >
                     {envelope.name}
                   </RibbonBadge>
                   <div className="flex items-center gap-3">

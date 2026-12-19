@@ -87,48 +87,50 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center justify-between gap-2 border-b-2 border-line bg-rail px-4 py-2.5 md:px-5">
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label={`Previous year (${String(activeYear - 1)})`}
-            onClick={() => {
-              stepYear(-1);
-            }}
-          >
-            <ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
-          </Button>
-          <span className="min-w-16 text-center font-display text-lg font-semibold text-ink tabular-nums">
-            {String(activeYear)}
+      {onChangeYear === undefined ? (
+        <div className="flex items-center justify-between gap-2 border-b-2 border-line bg-rail px-4 py-2.5 md:px-5">
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label={`Previous year (${String(activeYear - 1)})`}
+              onClick={() => {
+                stepYear(-1);
+              }}
+            >
+              <ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+            <span className="min-w-16 text-center font-display text-lg font-semibold text-ink tabular-nums">
+              {String(activeYear)}
+            </span>
+            <Button
+              variant="outline"
+              size="icon"
+              aria-label={`Next year (${String(activeYear + 1)})`}
+              onClick={() => {
+                stepYear(1);
+              }}
+            >
+              <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
+            </Button>
+          </div>
+          <span className="font-mono text-xs font-medium text-ink-muted tabular-nums">
+            12 months
           </span>
-          <Button
-            variant="outline"
-            size="icon"
-            aria-label={`Next year (${String(activeYear + 1)})`}
-            onClick={() => {
-              stepYear(1);
-            }}
-          >
-            <ChevronRight size={18} strokeWidth={1.75} aria-hidden="true" />
-          </Button>
         </div>
-        <span className="font-mono text-xs font-medium text-ink-muted tabular-nums">
-          12 months
-        </span>
-      </div>
+      ) : null}
 
       <section
         aria-label={`Annual summary for ${String(activeYear)}`}
         aria-busy={state.status === 'loading'}
-        className="grid grid-cols-3 gap-2.5 border-b-2 border-line px-4 py-3 md:px-5"
+        className="grid grid-cols-3 gap-1.5 border-b-2 border-line px-3 py-2.5 sm:gap-2.5 md:px-5"
       >
-        <StatCard label="Income" amount={activeData?.summary.income ?? 0} tone="income" />
-        <StatCard label="Expenses" amount={activeData?.summary.expenses ?? 0} tone="expense" />
-        <StatCard label="Total" amount={activeData?.summary.total ?? 0} tone="neutral" />
+        <StatCard compact label="Income" amount={activeData?.summary.income ?? 0} tone="income" />
+        <StatCard compact label="Expenses" amount={activeData?.summary.expenses ?? 0} tone="expense" />
+        <StatCard compact label="Total" amount={activeData?.summary.total ?? 0} tone="neutral" />
       </section>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-5">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-24 sm:px-4 md:px-5 md:pb-5">
         {state.status === 'loading' ? (
           <p className="py-4 text-sm text-ink-muted" aria-live="polite">
             Loading monthly summary for {String(activeYear)}...
@@ -167,7 +169,7 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                         isExpanded ? 'bg-elevated/60' : 'hover:bg-elevated/40',
                       )}
                     >
-                      <div className="flex min-h-11 items-center gap-2 px-3 py-2 sm:grid sm:grid-cols-[minmax(0,1.2fr)_1fr_1fr_1fr_auto] sm:px-3.5">
+                      <div className="flex min-h-11 min-w-0 items-center gap-1.5 px-2.5 py-2 sm:grid sm:grid-cols-[minmax(0,1.2fr)_1fr_1fr_1fr_auto] sm:gap-2 sm:px-3.5">
                         <button
                           type="button"
                           aria-expanded={isExpanded}
@@ -176,7 +178,7 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                           }}
                           className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 text-left sm:contents"
                         >
-                          <span className="flex items-center gap-2 text-sm font-bold text-ink">
+                          <span className="flex shrink-0 items-center gap-1.5 text-sm font-bold text-ink sm:gap-2">
                             {isExpanded ? (
                               <ChevronDown
                                 size={16}
@@ -192,12 +194,12 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                                 className="shrink-0 text-ink-muted"
                               />
                             )}
-                            <span className={cx(!hasActivity && 'text-ink-muted')}>
+                            <span className={cx('whitespace-nowrap', !hasActivity && 'text-ink-muted')}>
                               {monthLabel}
                             </span>
                           </span>
 
-                          <div className="flex flex-col items-end gap-0.5 sm:contents">
+                          <div className="flex min-w-0 flex-col items-end gap-0.5 sm:contents">
                             <div className="hidden text-right sm:block">
                               <AmountText
                                 amount={item.income}
@@ -212,7 +214,7 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                                 size="row"
                               />
                             </div>
-                            <div className="text-right">
+                            <div className="max-w-full truncate text-right">
                               <AmountText
                                 amount={item.total}
                                 tone={hasActivity ? 'auto' : 'muted'}
@@ -220,7 +222,7 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                                 size="row"
                               />
                             </div>
-                            <div className="flex items-center gap-2 text-[11px] sm:hidden">
+                            <div className="flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-0.5 text-[11px] sm:hidden">
                               <AmountText
                                 amount={item.income}
                                 tone={item.income > 0 ? 'income' : 'muted'}
@@ -260,9 +262,9 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                             return (
                               <div
                                 key={`${item.month}-w${String(week.weekIndex)}`}
-                                className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2 sm:grid-cols-[minmax(0,1.2fr)_1fr_1fr_1fr_auto]"
+                                className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-2 py-2 sm:grid-cols-[minmax(0,1.2fr)_1fr_1fr_1fr_auto]"
                               >
-                                <div className="flex items-center gap-2">
+                                <div className="flex shrink-0 items-center gap-2">
                                   <span className="rounded-full border-[1.5px] border-line-strong bg-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-ink-secondary tabular-nums">
                                     W{String(week.weekIndex)}
                                   </span>
@@ -287,7 +289,7 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                                     className="text-xs"
                                   />
                                 </div>
-                                <div className="flex flex-col items-end gap-0.5 sm:block sm:text-right">
+                                <div className="flex min-w-0 flex-col items-end gap-0.5 sm:block sm:text-right">
                                   <AmountText
                                     amount={week.total}
                                     tone={weekActive ? 'auto' : 'muted'}
@@ -295,7 +297,7 @@ export function MonthlyView({ year, onChangeYear, onSelectMonth }: MonthlyViewPr
                                     size="row"
                                     className="text-xs"
                                   />
-                                  <div className="flex items-center gap-2 sm:hidden">
+                                  <div className="flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-0.5 sm:hidden">
                                     <AmountText
                                       amount={week.income}
                                       tone={week.income > 0 ? 'income' : 'muted'}

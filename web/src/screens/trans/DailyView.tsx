@@ -23,6 +23,7 @@ import {
 } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { formatDayLabel, formatMonthLabel } from '../../lib/format';
+import { useLongPressList } from '../../lib/useLongPress';
 import { useEntry } from '../../components/layout/AppShell';
 import { AmountText, type AmountTone } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
@@ -52,6 +53,7 @@ interface CategoryMeta {
   readonly id: string;
   readonly label: string;
   readonly colorKey: string;
+  readonly colorName: string | null;
   readonly isArchived: boolean;
 }
 
@@ -68,6 +70,7 @@ function buildCategoryMap(tree: readonly CategoryTreeNode[]): Map<string, Catego
       id: parent.id,
       label: parent.name,
       colorKey: parent.id,
+      colorName: parent.icon || null,
       isArchived: parent.isArchived,
     });
     for (const child of parent.children) {
@@ -75,6 +78,7 @@ function buildCategoryMap(tree: readonly CategoryTreeNode[]): Map<string, Catego
         id: child.id,
         label: `${parent.name} · ${child.name}`,
         colorKey: parent.id,
+        colorName: child.icon || parent.icon || null,
         isArchived: child.isArchived || parent.isArchived,
       });
     }
@@ -148,12 +152,32 @@ async function fetchAllMonthTransactions(
 }
 
 export function DailyView({ month, onSelectTx }: DailyViewProps) {
-  const { openEntry, mutationVersion } = useEntry();
+  const { openEntry, mutationVersion, setFabSuppressed } = useEntry();
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedSplits, setExpandedSplits] = useState<ReadonlySet<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!selectionMode) return undefined;
+    setFabSuppressed(true);
+    return () => {
+      setFabSuppressed(false);
+    };
+  }, [selectionMode, setFabSuppressed]);
+
+  const { getLongPressProps } = useLongPressList<string>(
+    (txId) => {
+      setSelectionMode(true);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.add(txId);
+        return next;
+      });
+    },
+    { disabled: selectionMode },
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -332,7 +356,12 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-24 md:px-5 md:pb-6">
+      <div
+        className={cx(
+          'min-h-0 flex-1 overflow-y-auto px-4 pt-3 md:px-5 md:pb-6',
+          validSelectedIds.length > 0 ? 'pb-36' : 'pb-24',
+        )}
+      >
         {state.status === 'loading' ? (
           <div className="flex flex-col gap-3 py-4 text-sm text-ink-muted" aria-live="polite">
             Loading transactions for {formatMonthLabel(month)}...
@@ -448,6 +477,7 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
 
                             <button
                               type="button"
+                              {...getLongPressProps(tx.id)}
                               onClick={() => {
                                 if (selectionMode) {
                                   toggleSelectId(tx.id);
@@ -455,7 +485,7 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
                                   handleOpenTx(tx.id);
                                 }
                               }}
-                              className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1 text-left sm:contents"
+                              className="flex min-w-0 flex-1 cursor-pointer select-none flex-col gap-1 text-left sm:contents"
                             >
                               <div className="flex flex-wrap items-center gap-1.5 sm:min-w-0">
                                 {tx.isSplitParent ? (
@@ -469,6 +499,7 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
                                 ) : (
                                   <RibbonBadge
                                     colorKey={category?.colorKey ?? tx.type}
+                                    colorName={category?.colorName ?? null}
                                     archived={category?.isArchived ?? false}
                                   >
                                     {category?.label ?? 'Uncategorized'}
@@ -597,6 +628,7 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
                                       <div className="flex min-w-0 items-center gap-2">
                                         <RibbonBadge
                                           colorKey={childCategory?.colorKey ?? line.categoryId}
+                                          colorName={childCategory?.colorName ?? null}
                                           archived={childCategory?.isArchived ?? false}
                                         >
                                           {childCategory?.label ?? 'Category'}

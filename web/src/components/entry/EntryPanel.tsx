@@ -48,6 +48,17 @@ import { CategoryPicker } from './CategoryPicker';
 import { CADENCE_LABELS, RepeatPicker } from './RepeatPicker';
 import { SplitEditor, isSplitValid, type SplitDraftLine } from './SplitEditor';
 
+type EntryDrawer =
+  | 'amount'
+  | 'fee'
+  | 'account'
+  | 'transfer-from'
+  | 'transfer-to'
+  | 'category'
+  | 'split'
+  | 'repeat'
+  | 'bookmark';
+
 export interface EntryPanelProps {
   variant?: 'inline' | 'sheet';
   onSaved?: () => void;
@@ -114,11 +125,17 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [feedback, setFeedback] = useState<{ readonly kind: 'error' | 'ok'; readonly text: string } | null>(null);
 
-  const [openDrawer, setOpenDrawer] = useState<
-    null | 'amount' | 'fee' | 'account' | 'transfer-from' | 'transfer-to' | 'category' | 'split' | 'repeat' | 'bookmark'
-  >(null);
+  const [openDrawer, setOpenDrawer] = useState<EntryDrawer | null>(null);
+  const autoAdvanceRef = useRef(false);
+  const transferAccountsConfirmedRef = useRef(false);
+  const pendingNextDrawerRef = useRef<EntryDrawer | null>(null);
+  const autoOpenAmountScheduledRef = useRef(false);
+  const footerRef = useRef<HTMLDivElement | null>(null);
+
+  const isSheetOpen = variant !== 'sheet' || request !== null;
 
   useEffect(() => {
+    if (!isSheetOpen) return;
     const controller = new AbortController();
     Promise.all([
       api.accounts.list({ includeHidden: true }, { signal: controller.signal }),
@@ -137,7 +154,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
     return () => {
       controller.abort();
     };
-  }, [mutationVersion]);
+  }, [mutationVersion, isSheetOpen]);
 
   const allAccounts = useMemo(() => groups.flatMap((item) => item.accounts), [groups]);
   const visibleGroups = useMemo<readonly GroupedAccounts[]>(
@@ -172,11 +189,15 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
   );
 
   const categoryInfo = useMemo(() => {
-    const map = new Map<string, { label: string; colorKey: string; type: CategoryType; archived: boolean }>();
+    const map = new Map<
+      string,
+      { label: string; colorKey: string; colorName: string | null; type: CategoryType; archived: boolean }
+    >();
     for (const parent of allCategories) {
       map.set(parent.id, {
         label: parent.name,
         colorKey: parent.id,
+        colorName: parent.icon || null,
         type: parent.type,
         archived: parent.isArchived,
       });
@@ -184,6 +205,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         map.set(child.id, {
           label: `${parent.name} > ${child.name}`,
           colorKey: parent.id,
+          colorName: child.icon || parent.icon || null,
           type: child.type,
           archived: child.isArchived,
         });
@@ -217,6 +239,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
     setRepeatEndDate(null);
     setConfirmDelete(false);
     setFeedback(null);
+    transferAccountsConfirmedRef.current = false;
   }, []);
 
   const hydrateFromTx = useCallback((tx: TransactionDto) => {
@@ -250,6 +273,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
     setRepeatEndDate(null);
     setConfirmDelete(false);
     setFeedback(null);
+    transferAccountsConfirmedRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -285,6 +309,40 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
   const amount = calculatorValue(calcState);
   const feeAmount = calculatorValue(feeCalcState);
 
+  const closeDrawer = useCallback(() => {
+    const next = pendingNextDrawerRef.current;
+    pendingNextDrawerRef.current = null;
+    if (next === null) {
+      autoAdvanceRef.current = false;
+    }
+    setOpenDrawer(next);
+  }, []);
+
+  const scrollFooterIntoView = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      const node = footerRef.current;
+      if (node !== null && typeof node.scrollIntoView === 'function') {
+        node.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (variant !== 'sheet') return;
+    if (editingId !== null || request?.mode !== 'new') {
+      autoOpenAmountScheduledRef.current = false;
+      autoAdvanceRef.current = false;
+      return;
+    }
+    if (autoOpenAmountScheduledRef.current) return;
+    autoOpenAmountScheduledRef.current = true;
+    if (amount === 0 && !skipNextNewResetRef.current) {
+      autoAdvanceRef.current = true;
+      setOpenDrawer('amount');
+    }
+  }, [variant, editingId, request?.mode, amount]);
+
   const srcAccount = accountId !== null ? accountById.get(accountId) : undefined;
   const dstAccount = toAccountId !== null ? accountById.get(toAccountId) : undefined;
   const transferKind = type === 'transfer' ? classifyTransferPair(srcAccount, dstAccount) : null;
@@ -308,6 +366,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
     if (nextType === 'transfer') {
       setSplitEnabled(false);
       setSplitLines([]);
+      transferAccountsConfirmedRef.current = false;
       if (toAccountId === null || toAccountId === accountId) {
         const alternate = allAccounts.find((acc) => !acc.isHidden && acc.id !== accountId);
         setToAccountId(alternate?.id ?? null);
@@ -387,7 +446,11 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
     setFeedback({ kind: 'ok', text: `Loaded bookmark "${bookmark.name}"` });
   };
 
-  const handleSave = async (evaluatedOverride?: CalculatorState): Promise<void> => {
+  const handleSave = async (
+    evaluatedOverride?: CalculatorState,
+    options?: { readonly continueAfter?: boolean },
+  ): Promise<void> => {
+    const continueAfter = options?.continueAfter === true;
     const finalCalc = evaluatedOverride ?? (calcState.pendingOp !== null ? evaluateCalculator(calcState) : calcState);
     if (finalCalc !== calcState) {
       setCalcState(finalCalc);
@@ -471,6 +534,34 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
               : null,
         };
         await api.transactions.update(editingId, payload);
+
+        if (repeatCadence !== null && !splitEnabled) {
+          try {
+            await api.schedules.create({
+              type,
+              cadence: repeatCadence,
+              nextRunDate: nextCadenceDate(txDate, repeatCadence),
+              endDate: repeatEndDate,
+              accountId,
+              toAccountId: type === 'transfer' ? toAccountId : null,
+              categoryId: effectiveCategoryId,
+              amount: finalAmount,
+              feeAmount: type === 'transfer' ? feeAmount : 0,
+              note: note.trim(),
+              description: description.trim(),
+              isActive: true,
+            });
+          } catch (scheduleErr: unknown) {
+            notifyMutation();
+            onSaved?.();
+            setFeedback({
+              kind: 'error',
+              text: `Entry updated, but repeat schedule failed: ${errorMessage(scheduleErr)}. Add it under More > Repeat Schedules.`,
+            });
+            return;
+          }
+        }
+
         notifyMutation();
         onSaved?.();
         closeEntry();
@@ -498,8 +589,6 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
             : {}),
         };
         await api.transactions.create(payload);
-        notifyMutation();
-        onSaved?.();
 
         if (repeatCadence !== null && !splitEnabled) {
           try {
@@ -517,8 +606,9 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
               description: description.trim(),
               isActive: true,
             });
-            notifyMutation();
           } catch (scheduleErr: unknown) {
+            notifyMutation();
+            onSaved?.();
             resetForm();
             setFeedback({
               kind: 'error',
@@ -528,11 +618,21 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
           }
         }
 
-        if (variant === 'sheet') {
+        notifyMutation();
+        onSaved?.();
+
+        if (variant === 'sheet' && !continueAfter) {
           closeEntry();
         } else {
           resetForm();
-          setFeedback({ kind: 'ok', text: 'Entry saved' });
+          setFeedback({
+            kind: 'ok',
+            text: continueAfter ? 'Entry saved. Ready for next.' : 'Entry saved',
+          });
+          if (variant === 'sheet' && continueAfter) {
+            autoAdvanceRef.current = true;
+            setOpenDrawer('amount');
+          }
         }
       }
     } catch (err: unknown) {
@@ -614,10 +714,17 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="font-display text-base font-semibold text-ink">
-          {isEditing ? 'Edit Entry' : 'Quick Entry'}
-        </h2>
+      <div
+        className={cx(
+          'flex shrink-0 items-center gap-2',
+          variant === 'inline' ? 'justify-between' : 'justify-end',
+        )}
+      >
+        {variant === 'inline' ? (
+          <h2 className="font-display text-base font-semibold text-ink">
+            {isEditing ? 'Edit Entry' : 'Quick Entry'}
+          </h2>
+        ) : null}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -648,7 +755,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
             <Bookmark size={16} strokeWidth={1.75} aria-hidden="true" />
           </Button>
 
-          {isEditing ? (
+          {variant === 'inline' && isEditing ? (
             <Button
               variant="ghost"
               size="sm"
@@ -667,7 +774,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         <div
           role="toolbar"
           aria-label="Entry actions"
-          className="grid grid-cols-3 gap-1.5 rounded-control border-[1.5px] border-line bg-canvas p-1"
+          className="grid shrink-0 grid-cols-3 gap-1.5 rounded-control border-[1.5px] border-line bg-canvas p-1"
         >
           <Button
             variant={confirmDelete ? 'solid' : 'ghost'}
@@ -699,7 +806,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-3 gap-1.5" role="tablist" aria-label="Transaction type">
+      <div className="grid shrink-0 grid-cols-3 gap-1.5" role="tablist" aria-label="Transaction type">
         {SEGMENTS.map((seg) => {
           const active = seg.type === type;
           return (
@@ -725,6 +832,34 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         })}
       </div>
 
+      <div className="flex min-h-11 shrink-0 items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-surface px-3 py-1.5 text-xs">
+        <span className="shrink-0 font-bold text-ink-muted">Date</span>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <input
+            type="date"
+            aria-label="Transaction date"
+            value={txDate}
+            onChange={(event) => {
+              if (event.target.value !== '') {
+                setTxDate(event.target.value);
+              }
+            }}
+            className="min-h-11 min-w-0 rounded-control border border-line bg-canvas px-2 py-1 font-mono text-xs font-semibold text-ink tabular-nums md:min-h-8"
+          />
+          <input
+            type="time"
+            aria-label="Transaction time"
+            value={txTime}
+            onChange={(event) => {
+              if (event.target.value !== '') {
+                setTxTime(event.target.value);
+              }
+            }}
+            className="min-h-11 min-w-0 rounded-control border border-line bg-canvas px-2 py-1 font-mono text-xs font-semibold text-ink tabular-nums md:min-h-8"
+          />
+        </div>
+      </div>
+
       <button
         type="button"
         onClick={() => {
@@ -733,8 +868,8 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
           }
         }}
         className={cx(
-          'flex min-h-14 w-full items-baseline justify-between gap-2 rounded-card border-2 border-keyline bg-canvas px-3.5 py-3 text-left',
-          variant === 'sheet' && 'cursor-pointer',
+          'flex min-h-14 w-full shrink-0 items-baseline justify-between gap-2 rounded-card border-2 border-keyline bg-canvas px-3.5 py-3 text-left',
+          variant === 'sheet' && 'cursor-pointer transition-colors duration-120 ease-out hover:bg-elevated/60',
         )}
       >
         <span className="text-xs font-bold text-ink-muted">Amount</span>
@@ -747,7 +882,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         <div
           role="status"
           className={cx(
-            'rounded-control border-[1.5px] px-3 py-2 text-xs font-bold',
+            'shrink-0 rounded-control border-[1.5px] px-3 py-2 text-xs font-bold',
             feedback.kind === 'error'
               ? 'border-expense bg-canvas text-expense'
               : 'border-available bg-canvas text-available',
@@ -825,7 +960,11 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
                   {transferKind === 'outflow' ? 'Expense Category (required)' : 'Income Category (optional)'}
                 </span>
                 {categoryMatchesCurrentType ? (
-                  <RibbonBadge colorKey={selectedCategory.colorKey} archived={selectedCategory.archived}>
+                  <RibbonBadge
+                    colorKey={selectedCategory.colorKey}
+                    colorName={selectedCategory.colorName}
+                    archived={selectedCategory.archived}
+                  >
                     {selectedCategory.label}
                   </RibbonBadge>
                 ) : (
@@ -838,24 +977,6 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
           </>
         ) : (
           <>
-            <button
-              type="button"
-              onClick={() => {
-                setOpenDrawer('account');
-              }}
-              className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-surface px-3 py-2 text-xs hover:border-keyline"
-            >
-              <span className="font-bold text-ink-muted">Account</span>
-              <span className="flex min-w-0 items-center gap-1.5">
-                {srcAccount !== undefined && !srcAccount.isOnBudget ? (
-                  <RibbonBadge tone="available" className="px-1.5 py-0 text-[10px]">
-                    Off-Budget
-                  </RibbonBadge>
-                ) : null}
-                <span className="truncate font-bold text-ink">{srcAccount?.name ?? 'Select account'}</span>
-              </span>
-            </button>
-
             {splitEnabled ? (
               <button
                 type="button"
@@ -883,7 +1004,11 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
               >
                 <span className="font-bold text-ink-muted">Category</span>
                 {categoryMatchesCurrentType ? (
-                  <RibbonBadge colorKey={selectedCategory.colorKey} archived={selectedCategory.archived}>
+                  <RibbonBadge
+                    colorKey={selectedCategory.colorKey}
+                    colorName={selectedCategory.colorName}
+                    archived={selectedCategory.archived}
+                  >
                     {selectedCategory.label}
                   </RibbonBadge>
                 ) : (
@@ -891,38 +1016,28 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
                 )}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setOpenDrawer('account');
+              }}
+              className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-surface px-3 py-2 text-xs hover:border-keyline"
+            >
+              <span className="font-bold text-ink-muted">Account</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                {srcAccount !== undefined && !srcAccount.isOnBudget ? (
+                  <RibbonBadge tone="available" className="px-1.5 py-0 text-[10px]">
+                    Off-Budget
+                  </RibbonBadge>
+                ) : null}
+                <span className="truncate font-bold text-ink">{srcAccount?.name ?? 'Select account'}</span>
+              </span>
+            </button>
           </>
         )}
 
-        <div className="flex min-h-11 items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-surface px-3 py-1.5 text-xs">
-          <span className="font-bold text-ink-muted">Date</span>
-          <div className="flex items-center gap-1.5">
-            <input
-              type="date"
-              aria-label="Transaction date"
-              value={txDate}
-              onChange={(event) => {
-                if (event.target.value !== '') {
-                  setTxDate(event.target.value);
-                }
-              }}
-              className="min-h-11 rounded-control border border-line bg-canvas px-2 py-1 font-mono text-xs font-semibold text-ink tabular-nums md:min-h-8"
-            />
-            <input
-              type="time"
-              aria-label="Transaction time"
-              value={txTime}
-              onChange={(event) => {
-                if (event.target.value !== '') {
-                  setTxTime(event.target.value);
-                }
-              }}
-              className="min-h-11 rounded-control border border-line bg-canvas px-2 py-1 font-mono text-xs font-semibold text-ink tabular-nums md:min-h-8"
-            />
-          </div>
-        </div>
-
-        {!isEditing && !splitEnabled ? (
+        {!splitEnabled ? (
           <button
             type="button"
             onClick={() => {
@@ -1008,15 +1123,19 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
           className="mt-auto pt-1"
         />
       ) : (
-        <div className="flex items-center gap-2 border-t-2 border-line pt-3">
-          <Button
-            variant="outline"
-            onClick={() => {
-              setOpenDrawer('amount');
-            }}
-          >
-            Keypad
-          </Button>
+        <div ref={footerRef} className="flex shrink-0 items-center gap-2 border-t-2 border-line pt-3">
+          {!isEditing ? (
+            <Button
+              variant="outline"
+              tone="available"
+              disabled={primaryDisabled}
+              onClick={() => {
+                void handleSave(undefined, { continueAfter: true });
+              }}
+            >
+              {submitting ? 'Saving...' : 'Continue'}
+            </Button>
+          ) : null}
           <Button
             variant="solid"
             tone="available"
@@ -1033,22 +1152,35 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
 
       <AmountKeypadSheet
         open={openDrawer === 'amount'}
-        onClose={() => {
-          setOpenDrawer(null);
-        }}
+        onClose={closeDrawer}
         title="Entry Amount"
         state={calcState}
         onChange={setCalcState}
         onApply={(evaluated) => {
           setCalcState(evaluated);
+          const nextAmount = calculatorValue(evaluated);
+          if (variant === 'sheet' && !isEditing && nextAmount > 0) {
+            if (type === 'transfer') {
+              if (
+                autoAdvanceRef.current ||
+                !transferAccountsConfirmedRef.current ||
+                accountId === null ||
+                toAccountId === null
+              ) {
+                autoAdvanceRef.current = true;
+                pendingNextDrawerRef.current = 'transfer-from';
+              }
+            } else if (!splitEnabled && categoryId === null) {
+              autoAdvanceRef.current = true;
+              pendingNextDrawerRef.current = 'category';
+            }
+          }
         }}
       />
 
       <AmountKeypadSheet
         open={openDrawer === 'fee'}
-        onClose={() => {
-          setOpenDrawer(null);
-        }}
+        onClose={closeDrawer}
         title="Transfer Fees"
         state={feeCalcState}
         onChange={setFeeCalcState}
@@ -1060,7 +1192,10 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
       <AccountGridPicker
         open={openDrawer === 'account' || openDrawer === 'transfer-from' || openDrawer === 'transfer-to'}
         onClose={() => {
-          setOpenDrawer(null);
+          if (openDrawer === 'transfer-from' || openDrawer === 'transfer-to') {
+            transferAccountsConfirmedRef.current = true;
+          }
+          closeDrawer();
         }}
         mode={type === 'transfer' ? 'transfer' : 'single'}
         selectedAccountId={accountId}
@@ -1069,35 +1204,42 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         feeAmount={feeAmount}
         transferCategoryName={categoryMatchesCurrentType ? selectedCategory.label : null}
         groups={visibleGroups}
-        onSelectAccount={handleAccountSelect}
+        onSelectAccount={(pickedId, target) => {
+          handleAccountSelect(pickedId, target);
+          if (variant === 'sheet' && target === 'account') {
+            autoAdvanceRef.current = false;
+            scrollFooterIntoView();
+          }
+        }}
         onSwapTransfer={handleSwapTransfer}
         onOpenFeeKeypad={() => {
+          transferAccountsConfirmedRef.current = true;
           setOpenDrawer('fee');
         }}
         onOpenTransferCategory={() => {
+          transferAccountsConfirmedRef.current = true;
           setOpenDrawer('category');
         }}
       />
 
       <CategoryPicker
         open={openDrawer === 'category'}
-        onClose={() => {
-          setOpenDrawer(null);
-        }}
+        onClose={closeDrawer}
         type={pickerCategoryType}
         selectedId={categoryMatchesCurrentType ? categoryId : null}
         categories={activeCategories}
         onSelect={(pickedId) => {
           setCategoryId(pickedId);
+          if (variant === 'sheet' && !isEditing && autoAdvanceRef.current && type !== 'transfer') {
+            pendingNextDrawerRef.current = 'account';
+          }
         }}
       />
 
       {type !== 'transfer' ? (
         <SplitEditor
           open={openDrawer === 'split'}
-          onClose={() => {
-            setOpenDrawer(null);
-          }}
+          onClose={closeDrawer}
           type={type}
           parentAmount={amount}
           lines={splitLines}
@@ -1118,9 +1260,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
 
       <RepeatPicker
         open={openDrawer === 'repeat'}
-        onClose={() => {
-          setOpenDrawer(null);
-        }}
+        onClose={closeDrawer}
         cadence={repeatCadence}
         endDate={repeatEndDate}
         baseDate={txDate}
@@ -1132,9 +1272,7 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
 
       <BookmarkPicker
         open={openDrawer === 'bookmark'}
-        onClose={() => {
-          setOpenDrawer(null);
-        }}
+        onClose={closeDrawer}
         onSelect={handleApplyBookmark}
         accountNames={accountNames}
         categoryNames={categoryNames}

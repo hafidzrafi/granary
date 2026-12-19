@@ -12,6 +12,7 @@ import {
 } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { formatDayLabel } from '../../lib/format';
+import { useIsDesktop } from '../../lib/useIsDesktop';
 import { useEntry } from '../../components/layout/AppShell';
 import { AmountText, type AmountTone } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
@@ -40,6 +41,7 @@ type DayLoadState =
 interface CategoryLabelMeta {
   readonly label: string;
   readonly colorKey: string;
+  readonly colorName: string | null;
   readonly isArchived: boolean;
 }
 
@@ -49,12 +51,14 @@ function buildCategoryLabels(tree: readonly CategoryTreeNode[]): Map<string, Cat
     map.set(parent.id, {
       label: parent.name,
       colorKey: parent.id,
+      colorName: parent.icon || null,
       isArchived: parent.isArchived,
     });
     for (const child of parent.children) {
       map.set(child.id, {
         label: `${parent.name} · ${child.name}`,
         colorKey: parent.id,
+        colorName: child.icon || parent.icon || null,
         isArchived: child.isArchived || parent.isArchived,
       });
     }
@@ -68,31 +72,6 @@ function rowTone(tx: TransactionDto): AmountTone {
   if (tx.transferKind === 'outflow') return 'expense';
   if (tx.transferKind === 'inflow') return 'income';
   return 'transfer';
-}
-
-function useIsDesktop(): boolean {
-  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return true;
-    }
-    return window.matchMedia('(min-width: 768px)').matches;
-  });
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-      return;
-    }
-    const query = window.matchMedia('(min-width: 768px)');
-    const onChange = (event: MediaQueryListEvent): void => {
-      setIsDesktop(event.matches);
-    };
-    query.addEventListener('change', onChange);
-    return () => {
-      query.removeEventListener('change', onChange);
-    };
-  }, []);
-
-  return isDesktop;
 }
 
 export function DaySheet({ date, onClose, onStepDate, onSelectTx }: DaySheetProps) {
@@ -205,37 +184,37 @@ export function DaySheet({ date, onClose, onStepDate, onSelectTx }: DaySheetProp
 
       {activeData !== null ? (
         <dl className="grid grid-cols-3 gap-2 rounded-control border-[1.5px] border-line bg-surface p-2.5">
-          <div>
+          <div className="min-w-0">
             <dt className="text-[11px] font-bold text-ink-muted">Income</dt>
-            <dd className="mt-0.5">
+            <dd className="mt-0.5 min-w-0">
               <AmountText
                 amount={activeData.summary.income}
                 tone="income"
                 size="row"
-                className="text-xs"
+                className="block max-w-full truncate text-xs"
               />
             </dd>
           </div>
-          <div>
+          <div className="min-w-0">
             <dt className="text-[11px] font-bold text-ink-muted">Expenses</dt>
-            <dd className="mt-0.5">
+            <dd className="mt-0.5 min-w-0">
               <AmountText
                 amount={activeData.summary.expenses}
                 tone="expense"
                 size="row"
-                className="text-xs"
+                className="block max-w-full truncate text-xs"
               />
             </dd>
           </div>
-          <div>
+          <div className="min-w-0">
             <dt className="text-[11px] font-bold text-ink-muted">Total</dt>
-            <dd className="mt-0.5">
+            <dd className="mt-0.5 min-w-0">
               <AmountText
                 amount={activeData.summary.total}
                 tone={activeData.summary.total === 0 ? 'neutral' : 'auto'}
                 signed={activeData.summary.total !== 0}
                 size="row"
-                className="text-xs"
+                className="block max-w-full truncate text-xs"
               />
             </dd>
           </div>
@@ -315,6 +294,7 @@ export function DaySheet({ date, onClose, onStepDate, onSelectTx }: DaySheetProp
                       ) : (
                         <RibbonBadge
                           colorKey={category?.colorKey ?? tx.type}
+                          colorName={category?.colorName ?? null}
                           archived={category?.isArchived ?? false}
                         >
                           {category?.label ?? 'Uncategorized'}

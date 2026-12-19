@@ -12,6 +12,7 @@ export const CADENCE_LABELS: Readonly<Record<ScheduleCadence, string>> = {
   every_week: 'Every Week',
   every_2_weeks: 'Every 2 Weeks',
   every_4_weeks: 'Every 4 Weeks',
+  twice_a_month: 'Twice a Month (1st & 16th)',
   every_month: 'Every Month',
   end_of_month: 'End of Month',
   every_2_months: 'Every 2 Months',

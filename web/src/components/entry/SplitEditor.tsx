@@ -86,13 +86,19 @@ export function SplitEditor({
   }, [open, initialLines, parentAmount]);
 
   const categoryLabels = useMemo(() => {
-    const map = new Map<string, { label: string; colorKey: string; archived: boolean }>();
+    const map = new Map<string, { label: string; colorKey: string; colorName: string | null; archived: boolean }>();
     for (const parent of categories) {
-      map.set(parent.id, { label: parent.name, colorKey: parent.id, archived: parent.isArchived });
+      map.set(parent.id, {
+        label: parent.name,
+        colorKey: parent.id,
+        colorName: parent.icon || null,
+        archived: parent.isArchived,
+      });
       for (const child of parent.children) {
         map.set(child.id, {
           label: `${parent.name} > ${child.name}`,
           colorKey: parent.id,
+          colorName: child.icon || parent.icon || null,
           archived: child.isArchived,
         });
       }
@@ -214,7 +220,11 @@ export function SplitEditor({
                     >
                       <span className="font-bold text-ink-muted">Category</span>
                       {catInfo !== undefined ? (
-                        <RibbonBadge colorKey={catInfo.colorKey} archived={catInfo.archived}>
+                        <RibbonBadge
+                          colorKey={catInfo.colorKey}
+                          colorName={catInfo.colorName}
+                          archived={catInfo.archived}
+                        >
                           {catInfo.label}
                         </RibbonBadge>
                       ) : (
