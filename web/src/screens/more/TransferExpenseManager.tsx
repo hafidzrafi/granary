@@ -174,7 +174,7 @@ export function TransferExpenseManager() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
+      <div className="hidden md:block">
         <h2 className="font-display text-lg font-semibold text-ink">Transfer-Expense Rules</h2>
         <p className="text-xs text-ink-muted">
           Control how transfers between On-Budget and Off-Budget accounts flow through Trans., Stats, and Budget.

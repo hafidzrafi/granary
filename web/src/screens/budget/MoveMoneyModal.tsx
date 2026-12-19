@@ -1,16 +1,18 @@
-import { parseIdr } from '@granary/shared';
 import type { EnvelopeTarget } from '@granary/shared';
 import { ArrowLeftRight, ArrowRight } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { SyntheticEvent } from 'react';
+import { AmountKeypadSheet } from '../../components/entry/AmountKeypad';
 import { useEntry } from '../../components/layout/AppShell';
 import { AmountText } from '../../components/ui/AmountText';
 import type { AmountTone } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
 import { ModalSheet } from '../../components/ui/ModalSheet';
 import { RibbonBadge } from '../../components/ui/RibbonBadge';
+import { RupiahInput } from '../../components/ui/RupiahInput';
 import { api, errorMessage } from '../../lib/api';
 import type { BudgetEnvelopeItem, BudgetSummary } from '../../lib/api';
+import { createCalculatorState, type CalculatorState } from '../../lib/calculator';
 import { formatMonthLabel, formatRupiah } from '../../lib/format';
 
 const READY_TO_ASSIGN: EnvelopeTarget = 'READY_TO_ASSIGN';
@@ -25,27 +27,6 @@ export interface MoveMoneyModalProps {
   initialToId?: EnvelopeTarget | null;
   initialAmount?: number | null;
   onMoved?: (summary: BudgetSummary) => void;
-}
-
-type ParsedAmount =
-  | { readonly status: 'empty' }
-  | { readonly status: 'valid'; readonly value: number }
-  | { readonly status: 'invalid'; readonly message: string };
-
-function parsePositiveRupiah(raw: string): ParsedAmount {
-  const compact = raw.replaceAll(/\s+/g, '');
-  if (compact === '') {
-    return { status: 'empty' };
-  }
-  try {
-    const parsed = parseIdr(compact);
-    if (parsed <= 0) {
-      return { status: 'invalid', message: 'Enter a positive whole Rupiah amount greater than Rp 0.' };
-    }
-    return { status: 'valid', value: parsed };
-  } catch {
-    return { status: 'invalid', message: 'Enter whole Rupiah digits only (e.g. 250000 or 250.000).' };
-  }
 }
 
 function balanceTone(amount: number): AmountTone {
@@ -122,7 +103,9 @@ export function MoveMoneyModal({
 
   const [fromId, setFromId] = useState<EnvelopeTarget>(READY_TO_ASSIGN);
   const [toId, setToId] = useState<EnvelopeTarget>(READY_TO_ASSIGN);
-  const [amountDraft, setAmountDraft] = useState<string>('');
+  const [amountValue, setAmountValue] = useState<number | null>(null);
+  const [keypadOpen, setKeypadOpen] = useState(false);
+  const [keypadState, setKeypadState] = useState<CalculatorState>(() => createCalculatorState(0));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
@@ -135,11 +118,12 @@ export function MoveMoneyModal({
     const pair = resolveInitialPair(readyToAssign, envelopes, initialFromId, initialToId);
     setFromId(pair.from);
     setToId(pair.to);
-    setAmountDraft(
+    setAmountValue(
       initialAmount !== null && Number.isSafeInteger(initialAmount) && initialAmount > 0
-        ? String(initialAmount)
-        : '',
+        ? initialAmount
+        : null,
     );
+    setKeypadOpen(false);
     setError(null);
     setSubmitting(false);
   }, [open, readyToAssign, envelopes, initialFromId, initialToId, initialAmount]);
@@ -160,32 +144,31 @@ export function MoveMoneyModal({
   const fromLabel = fromId === READY_TO_ASSIGN ? 'Ready to Assign' : (fromEnvelope?.name ?? 'Category');
   const toLabel = toId === READY_TO_ASSIGN ? 'Ready to Assign' : (toEnvelope?.name ?? 'Category');
 
-  const parsedAmount = useMemo(() => parsePositiveRupiah(amountDraft), [amountDraft]);
-  const previewAmount = parsedAmount.status === 'valid' ? parsedAmount.value : 0;
+  const previewAmount = amountValue !== null && amountValue > 0 ? amountValue : 0;
   const fromAfter = fromCurrent - previewAmount;
   const toAfter = toCurrent + previewAmount;
 
   const sameEndpoint = fromId === toId;
-  const exceedsSource = parsedAmount.status === 'valid' && parsedAmount.value > fromCurrent;
+  const exceedsSource = previewAmount > 0 && previewAmount > fromCurrent;
   const shortageToCover = toCurrent < 0 ? Math.abs(toCurrent) : 0;
 
   const validationIssue = useMemo((): string | null => {
     if (sameEndpoint) {
       return 'Source and destination envelopes must differ.';
     }
-    if (parsedAmount.status === 'invalid') {
-      return parsedAmount.message;
+    if (amountValue !== null && amountValue <= 0) {
+      return 'Enter a positive whole Rupiah amount greater than Rp 0.';
     }
-    if (parsedAmount.status === 'valid' && parsedAmount.value > fromCurrent) {
+    if (previewAmount > 0 && previewAmount > fromCurrent) {
       if (fromCurrent <= 0) {
         return `${fromLabel} has no available funds to move (${formatRupiah(fromCurrent)}).`;
       }
       return `Amount exceeds available funds in ${fromLabel} (${formatRupiah(fromCurrent)}).`;
     }
     return null;
-  }, [sameEndpoint, parsedAmount, fromCurrent, fromLabel]);
+  }, [sameEndpoint, amountValue, previewAmount, fromCurrent, fromLabel]);
 
-  const canSubmit = !submitting && parsedAmount.status === 'valid' && validationIssue === null;
+  const canSubmit = !submitting && previewAmount > 0 && validationIssue === null;
 
   const handleSwap = (): void => {
     setFromId(toId);
@@ -198,15 +181,15 @@ export function MoveMoneyModal({
       setError('Source and destination envelopes must differ.');
       return;
     }
-    if (parsedAmount.status === 'empty') {
+    if (amountValue === null) {
       setError('Enter a Rupiah amount to move.');
       return;
     }
-    if (parsedAmount.status === 'invalid') {
-      setError(parsedAmount.message);
+    if (amountValue <= 0) {
+      setError('Enter a positive whole Rupiah amount greater than Rp 0.');
       return;
     }
-    if (parsedAmount.value > fromCurrent) {
+    if (amountValue > fromCurrent) {
       setError(
         fromCurrent <= 0
           ? `${fromLabel} has no available funds to move (${formatRupiah(fromCurrent)}).`
@@ -221,7 +204,7 @@ export function MoveMoneyModal({
       const summary = await api.budget.moveMoney(month, {
         fromCategoryId: fromId,
         toCategoryId: toId,
-        amount: parsedAmount.value,
+        amount: amountValue,
       });
       notifyMutation();
       onMoved?.(summary);
@@ -239,7 +222,8 @@ export function MoveMoneyModal({
   };
 
   return (
-    <ModalSheet open={open} onClose={onClose} title="Move Money" placement="center">
+    <>
+      <ModalSheet open={open} onClose={onClose} title="Move Money" placement="center">
       {envelopes.length === 0 ? (
         <p className="py-6 text-center text-sm text-ink-muted">
           Add at least one expense category before moving budget funds.
@@ -319,23 +303,22 @@ export function MoveMoneyModal({
             <label htmlFor={amountInputId} className="text-xs font-bold text-ink-muted">
               Amount (IDR)
             </label>
-            <div className="relative flex items-center">
-              <span className="pointer-events-none absolute left-3 font-mono text-xs font-semibold text-ink-muted">
-                Rp
-              </span>
-              <input
-                id={amountInputId}
-                type="text"
-                inputMode="numeric"
-                value={amountDraft}
-                placeholder="0"
-                onChange={(event) => {
-                  setAmountDraft(event.target.value);
-                  setError(null);
-                }}
-                className="min-h-11 w-full rounded-control border-[1.5px] border-line-strong bg-canvas pr-3 pl-9 font-mono text-base font-semibold text-ink tabular-nums"
-              />
-            </div>
+            <RupiahInput
+              id={amountInputId}
+              value={amountValue}
+              allowEmpty
+              placeholder="0"
+              disabled={submitting}
+              onChange={(nextValue) => {
+                setAmountValue(nextValue);
+                setError(null);
+              }}
+              onOpenKeypad={() => {
+                setKeypadState(createCalculatorState(amountValue ?? 0));
+                setKeypadOpen(true);
+              }}
+              inputClassName="text-base"
+            />
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
               <span className="text-ink-muted">
@@ -347,7 +330,7 @@ export function MoveMoneyModal({
                   <button
                     type="button"
                     onClick={() => {
-                      setAmountDraft(String(Math.min(shortageToCover, fromCurrent)));
+                      setAmountValue(Math.min(shortageToCover, fromCurrent));
                       setError(null);
                     }}
                     className="min-h-11 cursor-pointer rounded-control border-[1.5px] border-line-strong bg-canvas px-2.5 font-mono text-xs font-semibold text-ink tabular-nums transition-colors duration-120 ease-out hover:border-keyline md:min-h-8"
@@ -359,7 +342,7 @@ export function MoveMoneyModal({
                   <button
                     type="button"
                     onClick={() => {
-                      setAmountDraft(String(fromCurrent));
+                      setAmountValue(fromCurrent);
                       setError(null);
                     }}
                     className="min-h-11 cursor-pointer rounded-control border-[1.5px] border-line-strong bg-canvas px-2.5 font-mono text-xs font-semibold text-ink tabular-nums transition-colors duration-120 ease-out hover:border-keyline md:min-h-8"
@@ -381,7 +364,11 @@ export function MoveMoneyModal({
                 {fromId === READY_TO_ASSIGN ? (
                   <RibbonBadge tone={fromCurrent < 0 ? 'expense' : 'available'}>Ready to Assign</RibbonBadge>
                 ) : (
-                  <RibbonBadge colorKey={fromId} archived={fromEnvelope?.isArchived === true}>
+                  <RibbonBadge
+                    colorKey={fromId}
+                    colorName={fromEnvelope?.icon || null}
+                    archived={fromEnvelope?.isArchived === true}
+                  >
                     {fromLabel}
                   </RibbonBadge>
                 )}
@@ -403,7 +390,11 @@ export function MoveMoneyModal({
                 {toId === READY_TO_ASSIGN ? (
                   <RibbonBadge tone={toAfter < 0 ? 'expense' : 'available'}>Ready to Assign</RibbonBadge>
                 ) : (
-                  <RibbonBadge colorKey={toId} archived={toEnvelope?.isArchived === true}>
+                  <RibbonBadge
+                    colorKey={toId}
+                    colorName={toEnvelope?.icon || null}
+                    archived={toEnvelope?.isArchived === true}
+                  >
                     {toLabel}
                   </RibbonBadge>
                 )}
@@ -435,6 +426,24 @@ export function MoveMoneyModal({
           </div>
         </form>
       )}
-    </ModalSheet>
+      </ModalSheet>
+
+      <AmountKeypadSheet
+        open={keypadOpen}
+        onClose={() => {
+          setKeypadOpen(false);
+        }}
+        title="Move Amount"
+        state={keypadState}
+        onChange={setKeypadState}
+        onApply={(evaluated) => {
+          const val = Number.isSafeInteger(Number(evaluated.display))
+            ? Math.max(0, Number(evaluated.display))
+            : 0;
+          setAmountValue(val > 0 ? val : null);
+          setError(null);
+        }}
+      />
+    </>
   );
 }

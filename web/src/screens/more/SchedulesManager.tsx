@@ -2,27 +2,46 @@ import {
   SCHEDULE_CADENCES,
   jakartaDate,
   nextCadenceDate,
-  parseIdr,
   type ScheduleCadence,
   type TransactionType,
 } from '@granary/shared';
-import { ArrowRight, Pause, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  ArrowRight,
+  ChevronRight,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useEffect, useId, useMemo, useState } from 'react';
+import {
+  AccountGridPicker,
+  classifyTransferPair,
+  type AccountPickerTarget,
+} from '../../components/entry/AccountGridPicker';
+import { AmountKeypadSheet } from '../../components/entry/AmountKeypad';
+import { CategoryPicker } from '../../components/entry/CategoryPicker';
 import { CADENCE_LABELS } from '../../components/entry/RepeatPicker';
-import { classifyTransferPair } from '../../components/entry/AccountGridPicker';
 import { useEntry } from '../../components/layout/AppShell';
 import { AmountText } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { ModalSheet } from '../../components/ui/ModalSheet';
 import { RibbonBadge, type RibbonTone } from '../../components/ui/RibbonBadge';
+import { RupiahInput } from '../../components/ui/RupiahInput';
 import { api, errorMessage, isAbortError } from '../../lib/api';
 import type {
   AccountWithBalance,
   CategoryTreeNode,
+  GroupedAccounts,
   RunDueSchedulesResult,
   ScheduleRecord,
 } from '../../lib/api';
+import { createCalculatorState, type CalculatorState } from '../../lib/calculator';
 import { cx } from '../../lib/cx';
 import { formatDayLabel } from '../../lib/format';
 
@@ -36,8 +55,8 @@ interface ScheduleDraft {
   readonly accountId: string;
   readonly toAccountId: string;
   readonly categoryId: string;
-  readonly amountText: string;
-  readonly feeAmountText: string;
+  readonly amount: number | null;
+  readonly feeAmount: number | null;
   readonly note: string;
   readonly description: string;
   readonly isActive: boolean;
@@ -57,6 +76,8 @@ const TYPE_LABEL: Record<TransactionType, string> = {
 
 interface FlatCategoryOption {
   readonly id: string;
+  readonly colorKey: string;
+  readonly colorName: string | null;
   readonly label: string;
   readonly type: 'income' | 'expense';
   readonly isArchived: boolean;
@@ -67,6 +88,8 @@ function flattenCategories(nodes: readonly CategoryTreeNode[]): FlatCategoryOpti
   for (const parent of nodes) {
     result.push({
       id: parent.id,
+      colorKey: parent.id,
+      colorName: parent.icon || null,
       label: parent.name,
       type: parent.type,
       isArchived: parent.isArchived,
@@ -74,6 +97,8 @@ function flattenCategories(nodes: readonly CategoryTreeNode[]): FlatCategoryOpti
     for (const child of parent.children) {
       result.push({
         id: child.id,
+        colorKey: parent.id,
+        colorName: child.icon || parent.icon || null,
         label: `${parent.name} / ${child.name}`,
         type: child.type,
         isArchived: child.isArchived || parent.isArchived,
@@ -93,8 +118,8 @@ function buildEmptyDraft(accounts: readonly AccountWithBalance[]): ScheduleDraft
     accountId: firstActive?.id ?? '',
     toAccountId: '',
     categoryId: '',
-    amountText: '',
-    feeAmountText: '0',
+    amount: null,
+    feeAmount: 0,
     note: '',
     description: '',
     isActive: true,
@@ -104,6 +129,7 @@ function buildEmptyDraft(accounts: readonly AccountWithBalance[]): ScheduleDraft
 export function SchedulesManager() {
   const { mutationVersion, notifyMutation } = useEntry();
   const [schedules, setSchedules] = useState<readonly ScheduleRecord[]>([]);
+  const [accountGroups, setAccountGroups] = useState<readonly GroupedAccounts[]>([]);
   const [accounts, setAccounts] = useState<readonly AccountWithBalance[]>([]);
   const [categories, setCategories] = useState<readonly CategoryTreeNode[]>([]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -122,12 +148,15 @@ export function SchedulesManager() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [accountPickerOpen, setAccountPickerOpen] = useState(false);
+  const [transferPickerTarget, setTransferPickerTarget] = useState<'from' | 'to'>('from');
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const [keypadTarget, setKeypadTarget] = useState<'amount' | 'fee' | null>(null);
+  const [keypadState, setKeypadState] = useState<CalculatorState>(() => createCalculatorState(0));
+
   const cadenceId = useId();
   const nextRunDateId = useId();
   const endDateId = useId();
-  const accountIdField = useId();
-  const toAccountIdField = useId();
-  const categoryIdField = useId();
   const amountIdField = useId();
   const feeIdField = useId();
   const noteIdField = useId();
@@ -145,6 +174,7 @@ export function SchedulesManager() {
     ])
       .then(([loadedSchedules, loadedAccounts, loadedCategories]) => {
         setSchedules(loadedSchedules);
+        setAccountGroups(loadedAccounts.groups);
         setAccounts(loadedAccounts.accounts);
         setCategories(loadedCategories);
         setLoading(false);
@@ -167,8 +197,8 @@ export function SchedulesManager() {
 
   const flatCategories = useMemo(() => flattenCategories(categories), [categories]);
 
-  const categoryLabelById = useMemo(
-    () => new Map<string, string>(flatCategories.map((cat) => [cat.id, cat.label])),
+  const categoryById = useMemo(
+    () => new Map<string, FlatCategoryOption>(flatCategories.map((cat) => [cat.id, cat])),
     [flatCategories],
   );
 
@@ -197,14 +227,30 @@ export function SchedulesManager() {
     return schedules;
   }, [schedules, statusFilter]);
 
-  const selectableAccounts = useMemo(
+  const pickerAccountGroups = useMemo<readonly GroupedAccounts[]>(
     () =>
-      accounts.filter(
-        (acc) =>
-          !acc.isHidden || acc.id === draft.accountId || acc.id === draft.toAccountId,
-      ),
-    [accounts, draft.accountId, draft.toAccountId],
+      accountGroups
+        .map((entry) => ({
+          ...entry,
+          accounts: entry.accounts.filter(
+            (acc) => !acc.isHidden || acc.id === draft.accountId || acc.id === draft.toAccountId,
+          ),
+        }))
+        .filter((entry) => entry.accounts.length > 0),
+    [accountGroups, draft.accountId, draft.toAccountId],
   );
+
+  const activeCategoryTree = useMemo<readonly CategoryTreeNode[]>(() => {
+    const filtered: CategoryTreeNode[] = [];
+    for (const parent of categories) {
+      if (parent.isArchived && parent.id !== draft.categoryId) continue;
+      filtered.push({
+        ...parent,
+        children: parent.children.filter((child) => !child.isArchived || child.id === draft.categoryId),
+      });
+    }
+    return filtered;
+  }, [categories, draft.categoryId]);
 
   const srcAccount = accountById.get(draft.accountId);
   const dstAccount = accountById.get(draft.toAccountId);
@@ -218,13 +264,12 @@ export function SchedulesManager() {
     draft.type === 'income' || (draft.type === 'transfer' && transferKind === 'inflow')
       ? 'income'
       : 'expense';
-  const selectableCategories = useMemo(
-    () =>
-      flatCategories.filter(
-        (cat) => cat.type === expectedCategoryType && (!cat.isArchived || cat.id === draft.categoryId),
-      ),
-    [flatCategories, expectedCategoryType, draft.categoryId],
-  );
+
+  const selectedCategoryOption = useMemo(() => {
+    const candidate = categoryById.get(draft.categoryId);
+    if (candidate === undefined || candidate.type !== expectedCategoryType) return null;
+    return candidate;
+  }, [categoryById, draft.categoryId, expectedCategoryType]);
 
   const nextFollowingDate = useMemo(() => {
     if (draft.nextRunDate === '') return null;
@@ -240,6 +285,9 @@ export function SchedulesManager() {
     setDraft(buildEmptyDraft(accounts));
     setConfirmDelete(false);
     setFormError(null);
+    setAccountPickerOpen(false);
+    setCategoryPickerOpen(false);
+    setKeypadTarget(null);
     setModalOpen(true);
   };
 
@@ -253,14 +301,17 @@ export function SchedulesManager() {
       accountId: schedule.accountId,
       toAccountId: schedule.toAccountId ?? '',
       categoryId: schedule.categoryId ?? '',
-      amountText: String(schedule.amount),
-      feeAmountText: String(schedule.feeAmount),
+      amount: schedule.amount,
+      feeAmount: schedule.feeAmount,
       note: schedule.note,
       description: schedule.description,
       isActive: schedule.isActive,
     });
     setConfirmDelete(false);
     setFormError(null);
+    setAccountPickerOpen(false);
+    setCategoryPickerOpen(false);
+    setKeypadTarget(null);
     setModalOpen(true);
   };
 
@@ -310,7 +361,7 @@ export function SchedulesManager() {
         nextType === 'income' || (nextType === 'transfer' && nextTransferKind === 'inflow')
           ? 'income'
           : 'expense';
-      const currentCat = flatCategories.find((c) => c.id === prev.categoryId);
+      const currentCat = categoryById.get(prev.categoryId);
       const keepCategory =
         nextAllowsCategory && currentCat !== undefined && currentCat.type === nextExpectedCatType;
       return {
@@ -318,10 +369,66 @@ export function SchedulesManager() {
         type: nextType,
         toAccountId: nextToAccountId,
         categoryId: keepCategory ? prev.categoryId : '',
-        feeAmountText: nextType === 'transfer' ? prev.feeAmountText : '0',
+        feeAmount: nextType === 'transfer' ? prev.feeAmount : 0,
       };
     });
     setFormError(null);
+  };
+
+  const handleAccountSelected = (pickedId: string, target: AccountPickerTarget): void => {
+    setDraft((prev) => {
+      const nextAccountId = target === 'to' ? prev.accountId : pickedId;
+      const nextToAccountId = target === 'to' ? pickedId : prev.toAccountId;
+      if (prev.type !== 'transfer') {
+        return { ...prev, accountId: nextAccountId };
+      }
+      const nextSrc = accountById.get(nextAccountId);
+      const nextDst = accountById.get(nextToAccountId);
+      const nextTransferKind = classifyTransferPair(nextSrc, nextDst);
+      const nextAllowsCategory = nextTransferKind === 'outflow' || nextTransferKind === 'inflow';
+      const nextExpectedCatType: 'income' | 'expense' =
+        nextTransferKind === 'inflow' ? 'income' : 'expense';
+      const currentCat = categoryById.get(prev.categoryId);
+      const keepCategory =
+        nextAllowsCategory && currentCat !== undefined && currentCat.type === nextExpectedCatType;
+      return {
+        ...prev,
+        accountId: nextAccountId,
+        toAccountId: nextToAccountId,
+        categoryId: keepCategory ? prev.categoryId : '',
+      };
+    });
+    setFormError(null);
+  };
+
+  const handleSwapTransferAccounts = (): void => {
+    setDraft((prev) => {
+      if (prev.type !== 'transfer') return prev;
+      const nextAccountId = prev.toAccountId;
+      const nextToAccountId = prev.accountId;
+      const nextSrc = accountById.get(nextAccountId);
+      const nextDst = accountById.get(nextToAccountId);
+      const nextTransferKind = classifyTransferPair(nextSrc, nextDst);
+      const nextAllowsCategory = nextTransferKind === 'outflow' || nextTransferKind === 'inflow';
+      const nextExpectedCatType: 'income' | 'expense' =
+        nextTransferKind === 'inflow' ? 'income' : 'expense';
+      const currentCat = categoryById.get(prev.categoryId);
+      const keepCategory =
+        nextAllowsCategory && currentCat !== undefined && currentCat.type === nextExpectedCatType;
+      return {
+        ...prev,
+        accountId: nextAccountId,
+        toAccountId: nextToAccountId,
+        categoryId: keepCategory ? prev.categoryId : '',
+      };
+    });
+    setFormError(null);
+  };
+
+  const openKeypadFor = (target: 'amount' | 'fee'): void => {
+    const initial = target === 'amount' ? (draft.amount ?? 0) : (draft.feeAmount ?? 0);
+    setKeypadState(createCalculatorState(Math.max(0, initial)));
+    setKeypadTarget(target);
   };
 
   const handleSave = async (): Promise<void> => {
@@ -330,19 +437,14 @@ export function SchedulesManager() {
       return;
     }
 
-    let parsedAmount: number;
-    try {
-      parsedAmount = parseIdr(draft.amountText);
-    } catch {
-      setFormError('Enter a valid positive integer Rupiah amount.');
-      return;
-    }
+    const parsedAmount = draft.amount ?? 0;
     if (parsedAmount <= 0) {
       setFormError('Amount must be greater than Rp 0.');
       return;
     }
 
-    let parsedFee = 0;
+    const parsedFee = draft.type === 'transfer' ? Math.max(0, draft.feeAmount ?? 0) : 0;
+
     if (draft.type === 'transfer') {
       if (draft.toAccountId === '') {
         setFormError('Select a destination account for transfer schedules.');
@@ -352,19 +454,7 @@ export function SchedulesManager() {
         setFormError('Source and destination accounts must differ.');
         return;
       }
-      if (draft.feeAmountText.trim() !== '') {
-        try {
-          parsedFee = parseIdr(draft.feeAmountText);
-        } catch {
-          setFormError('Transfer fee must be a non-negative integer Rupiah value.');
-          return;
-        }
-        if (parsedFee < 0) {
-          setFormError('Transfer fee cannot be negative.');
-          return;
-        }
-      }
-      if (transferRequiresCategory && draft.categoryId === '') {
+      if (transferRequiresCategory && selectedCategoryOption === null) {
         setFormError('On-Budget to Off-Budget transfers require an expense category.');
         return;
       }
@@ -376,17 +466,14 @@ export function SchedulesManager() {
       return;
     }
 
-    const selectedCategory = flatCategories.find((cat) => cat.id === draft.categoryId);
     const effectiveCategoryId =
       draft.type === 'transfer'
-        ? transferAllowsCategory &&
-          selectedCategory !== undefined &&
-          selectedCategory.type === expectedCategoryType
-          ? selectedCategory.id
+        ? transferAllowsCategory && selectedCategoryOption !== null
+          ? selectedCategoryOption.id
           : null
-        : draft.categoryId === ''
-          ? null
-          : draft.categoryId;
+        : selectedCategoryOption !== null
+          ? selectedCategoryOption.id
+          : null;
 
     if (transferRequiresCategory && effectiveCategoryId === null) {
       setFormError('On-Budget to Off-Budget transfers require an expense category.');
@@ -402,7 +489,7 @@ export function SchedulesManager() {
       toAccountId: draft.type === 'transfer' ? draft.toAccountId : null,
       categoryId: effectiveCategoryId,
       amount: parsedAmount,
-      feeAmount: draft.type === 'transfer' ? parsedFee : 0,
+      feeAmount: parsedFee,
       note: draft.note.trim(),
       description: draft.description.trim(),
       isActive: draft.isActive,
@@ -449,11 +536,11 @@ export function SchedulesManager() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-start justify-end gap-3 md:justify-between">
+        <div className="hidden md:block">
           <h2 className="font-display text-lg font-semibold text-ink">Repeat Schedules</h2>
           <p className="text-xs text-ink-muted">
-            Automate recurring income, expenses, and transfers across 13 repeat cadences.
+            Automate recurring income, expenses, and transfers across 14 repeat cadences.
           </p>
         </div>
 
@@ -596,7 +683,7 @@ export function SchedulesManager() {
               const dstName =
                 schedule.toAccountId !== null ? (accountById.get(schedule.toAccountId)?.name ?? 'Destination') : null;
               const catName =
-                schedule.categoryId !== null ? (categoryLabelById.get(schedule.categoryId) ?? null) : null;
+                schedule.categoryId !== null ? (categoryById.get(schedule.categoryId)?.label ?? null) : null;
               const isDue = schedule.isActive && schedule.nextRunDate <= todayJakarta;
               const titleText =
                 schedule.note !== ''
@@ -711,6 +798,7 @@ export function SchedulesManager() {
         }}
         title={editingSchedule === null ? 'New Repeat Schedule' : 'Edit Repeat Schedule'}
         placement="center"
+        mobilePresentation="fullscreen"
       >
         <form
           onSubmit={(event) => {
@@ -773,18 +861,19 @@ export function SchedulesManager() {
               <label htmlFor={amountIdField} className="text-xs font-bold text-ink-muted">
                 Amount (IDR)
               </label>
-              <input
+              <RupiahInput
                 id={amountIdField}
-                type="text"
-                inputMode="numeric"
-                required
-                placeholder="e.g. 500000"
-                value={draft.amountText}
-                onChange={(event) => {
-                  setDraft((prev) => ({ ...prev, amountText: event.target.value }));
+                value={draft.amount}
+                allowEmpty
+                placeholder="500.000"
+                disabled={saving}
+                onChange={(nextValue) => {
+                  setDraft((prev) => ({ ...prev, amount: nextValue }));
                   setFormError(null);
                 }}
-                className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 font-mono text-sm font-semibold text-ink tabular-nums"
+                onOpenKeypad={() => {
+                  openKeypadFor('amount');
+                }}
               />
             </div>
           </div>
@@ -843,79 +932,112 @@ export function SchedulesManager() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor={accountIdField} className="text-xs font-bold text-ink-muted">
-                {draft.type === 'transfer' ? 'From Account' : 'Account'}
-              </label>
-              <select
-                id={accountIdField}
-                required
-                value={draft.accountId}
-                onChange={(event) => {
-                  setDraft((prev) => ({ ...prev, accountId: event.target.value }));
-                  setFormError(null);
-                }}
-                className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
-              >
-                <option value="">Select account...</option>
-                {selectableAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({acc.isOnBudget ? 'On-Budget' : 'Off-Budget'})
-                  </option>
-                ))}
-              </select>
-            </div>
+          {draft.type === 'transfer' ? (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-bold text-ink-muted">Transfer Accounts</span>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransferPickerTarget('from');
+                    setAccountPickerOpen(true);
+                  }}
+                  className="flex min-h-11 cursor-pointer flex-col items-start justify-center rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-1.5 text-left transition-colors duration-120 hover:border-keyline"
+                >
+                  <span className="text-[10px] font-bold text-ink-muted">From</span>
+                  <span className="w-full truncate text-xs font-bold text-ink">
+                    {srcAccount?.name ?? 'Select source'}
+                  </span>
+                </button>
 
-            {draft.type === 'transfer' ? (
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor={toAccountIdField} className="text-xs font-bold text-ink-muted">
-                  To Account
-                </label>
-                <select
-                  id={toAccountIdField}
-                  required
-                  value={draft.toAccountId}
-                  onChange={(event) => {
-                    setDraft((prev) => ({ ...prev, toAccountId: event.target.value }));
-                    setFormError(null);
-                  }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-label="Swap source and destination accounts"
+                  onClick={handleSwapTransferAccounts}
                 >
-                  <option value="">Select destination...</option>
-                  {selectableAccounts
-                    .filter((acc) => acc.id !== draft.accountId)
-                    .map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.isOnBudget ? 'On-Budget' : 'Off-Budget'})
-                      </option>
-                    ))}
-                </select>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor={categoryIdField} className="text-xs font-bold text-ink-muted">
-                  Category
-                </label>
-                <select
-                  id={categoryIdField}
-                  value={draft.categoryId}
-                  onChange={(event) => {
-                    setDraft((prev) => ({ ...prev, categoryId: event.target.value }));
-                    setFormError(null);
+                  <ArrowLeftRight size={16} strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransferPickerTarget('to');
+                    setAccountPickerOpen(true);
                   }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
+                  className="flex min-h-11 cursor-pointer flex-col items-start justify-center rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-1.5 text-left transition-colors duration-120 hover:border-keyline"
                 >
-                  <option value="">Uncategorized</option>
-                  {selectableCategories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
+                  <span className="text-[10px] font-bold text-ink-muted">To</span>
+                  <span className="w-full truncate text-xs font-bold text-ink">
+                    {dstAccount?.name ?? 'Select destination'}
+                  </span>
+                </button>
               </div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-bold text-ink-muted">Account</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountPickerOpen(true);
+                  }}
+                  className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-2 text-left transition-colors duration-120 hover:border-keyline"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-sm font-semibold text-ink">
+                      {srcAccount?.name ?? 'Select account...'}
+                    </span>
+                    {srcAccount !== undefined && !srcAccount.isOnBudget ? (
+                      <RibbonBadge tone="available" className="px-1.5 py-0 text-[10px]">
+                        Off-Budget
+                      </RibbonBadge>
+                    ) : null}
+                  </div>
+                  <ChevronRight size={16} strokeWidth={1.75} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-bold text-ink-muted">Category</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategoryPickerOpen(true);
+                    }}
+                    className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-2 text-left transition-colors duration-120 hover:border-keyline"
+                  >
+                    {selectedCategoryOption !== null ? (
+                      <RibbonBadge
+                        colorKey={selectedCategoryOption.colorKey}
+                        colorName={selectedCategoryOption.colorName}
+                        archived={selectedCategoryOption.isArchived}
+                      >
+                        {selectedCategoryOption.label}
+                      </RibbonBadge>
+                    ) : (
+                      <span className="truncate text-sm font-semibold text-ink-muted">Uncategorized</span>
+                    )}
+                    <ChevronRight size={16} strokeWidth={1.75} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                  </button>
+                  {selectedCategoryOption !== null ? (
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      aria-label="Clear category"
+                      onClick={() => {
+                        setDraft((prev) => ({ ...prev, categoryId: '' }));
+                      }}
+                    >
+                      <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          )}
 
           {draft.type === 'transfer' ? (
             <div className={cx('grid grid-cols-1 gap-3', transferAllowsCategory && 'sm:grid-cols-2')}>
@@ -923,47 +1045,70 @@ export function SchedulesManager() {
                 <label htmlFor={feeIdField} className="text-xs font-bold text-ink-muted">
                   Transfer Fee (IDR)
                 </label>
-                <input
+                <RupiahInput
                   id={feeIdField}
-                  type="text"
-                  inputMode="numeric"
-                  value={draft.feeAmountText}
-                  onChange={(event) => {
-                    setDraft((prev) => ({ ...prev, feeAmountText: event.target.value }));
+                  value={draft.feeAmount}
+                  allowEmpty
+                  placeholder="0"
+                  disabled={saving}
+                  onChange={(nextValue) => {
+                    setDraft((prev) => ({ ...prev, feeAmount: nextValue }));
                     setFormError(null);
                   }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 font-mono text-sm font-semibold text-ink tabular-nums"
+                  onOpenKeypad={() => {
+                    openKeypadFor('fee');
+                  }}
                 />
               </div>
 
               {transferAllowsCategory ? (
                 <div className="flex flex-col gap-1.5">
-                  <label htmlFor={categoryIdField} className="text-xs font-bold text-ink-muted">
+                  <span className="text-xs font-bold text-ink-muted">
                     {transferRequiresCategory
                       ? 'Expense Category (Required)'
                       : 'Income Category (Optional)'}
-                  </label>
-                  <select
-                    id={categoryIdField}
-                    required={transferRequiresCategory}
-                    value={
-                      selectableCategories.some((cat) => cat.id === draft.categoryId)
-                        ? draft.categoryId
-                        : ''
-                    }
-                    onChange={(event) => {
-                      setDraft((prev) => ({ ...prev, categoryId: event.target.value }));
-                      setFormError(null);
-                    }}
-                    className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
-                  >
-                    <option value="">{transferRequiresCategory ? 'Select category...' : 'None'}</option>
-                    {selectableCategories.map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.label}
-                      </option>
-                    ))}
-                  </select>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoryPickerOpen(true);
+                      }}
+                      className={cx(
+                        'flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] bg-canvas px-3 py-2 text-left transition-colors duration-120 hover:border-keyline',
+                        transferRequiresCategory && selectedCategoryOption === null
+                          ? 'border-expense'
+                          : 'border-line-strong',
+                      )}
+                    >
+                      {selectedCategoryOption !== null ? (
+                        <RibbonBadge
+                          colorKey={selectedCategoryOption.colorKey}
+                          colorName={selectedCategoryOption.colorName}
+                          archived={selectedCategoryOption.isArchived}
+                        >
+                          {selectedCategoryOption.label}
+                        </RibbonBadge>
+                      ) : (
+                        <span className="truncate text-sm font-semibold text-ink-muted">
+                          {transferRequiresCategory ? 'Select expense category...' : 'None (Optional)'}
+                        </span>
+                      )}
+                      <ChevronRight size={16} strokeWidth={1.75} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                    </button>
+                    {!transferRequiresCategory && selectedCategoryOption !== null ? (
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        aria-label="Clear category"
+                        onClick={() => {
+                          setDraft((prev) => ({ ...prev, categoryId: '' }));
+                        }}
+                      >
+                        <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
             </div>
@@ -1002,17 +1147,42 @@ export function SchedulesManager() {
             />
           </div>
 
-          <label className="flex min-h-11 cursor-pointer items-center justify-between rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-2">
-            <span className="text-xs font-bold text-ink">Schedule Active</span>
-            <input
-              type="checkbox"
-              checked={draft.isActive}
-              onChange={(event) => {
-                setDraft((prev) => ({ ...prev, isActive: event.target.checked }));
-              }}
-              className="size-4 accent-available"
-            />
-          </label>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={draft.isActive}
+            onClick={() => {
+              setDraft((prev) => ({ ...prev, isActive: !prev.isActive }));
+            }}
+            className={cx(
+              'flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-control border-[1.5px] px-3 py-2.5 text-left',
+              'transition-[border-color,background-color] duration-120 ease-out',
+              draft.isActive ? 'border-keyline bg-elevated' : 'border-line-strong bg-canvas hover:border-keyline',
+            )}
+          >
+            <div className="flex flex-col">
+              <span className="text-[13px] font-bold text-ink">Schedule Active</span>
+              <span className="text-xs text-ink-muted">
+                {draft.isActive
+                  ? 'Generates transactions automatically when due or via Run Due Now.'
+                  : 'Paused; skipped until resumed.'}
+              </span>
+            </div>
+            <span
+              aria-hidden="true"
+              className={cx(
+                'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border-[1.5px] border-keyline p-0.5 transition-colors duration-120 ease-out',
+                draft.isActive ? 'bg-fill-available' : 'bg-surface',
+              )}
+            >
+              <span
+                className={cx(
+                  'size-4 rounded-full border-[1.5px] border-keyline bg-canvas transition-transform duration-120 ease-out',
+                  draft.isActive ? 'translate-x-5' : 'translate-x-0',
+                )}
+              />
+            </span>
+          </button>
 
           {formError !== null ? (
             <p
@@ -1059,6 +1229,64 @@ export function SchedulesManager() {
           </div>
         </form>
       </ModalSheet>
+
+      <AccountGridPicker
+        open={accountPickerOpen}
+        onClose={() => {
+          setAccountPickerOpen(false);
+        }}
+        mode={draft.type === 'transfer' ? 'transfer' : 'single'}
+        selectedAccountId={draft.accountId || null}
+        toAccountId={draft.toAccountId || null}
+        activeTransferTarget={transferPickerTarget}
+        feeAmount={draft.feeAmount ?? 0}
+        transferCategoryName={selectedCategoryOption?.label ?? null}
+        onSelectAccount={handleAccountSelected}
+        onSwapTransfer={handleSwapTransferAccounts}
+        onOpenFeeKeypad={() => {
+          setAccountPickerOpen(false);
+          openKeypadFor('fee');
+        }}
+        onOpenTransferCategory={() => {
+          setCategoryPickerOpen(true);
+        }}
+        groups={pickerAccountGroups}
+      />
+
+      <CategoryPicker
+        open={categoryPickerOpen}
+        onClose={() => {
+          setCategoryPickerOpen(false);
+        }}
+        type={expectedCategoryType}
+        selectedId={selectedCategoryOption?.id ?? null}
+        onSelect={(pickedCategoryId) => {
+          setDraft((prev) => ({ ...prev, categoryId: pickedCategoryId }));
+          setFormError(null);
+        }}
+        categories={activeCategoryTree}
+      />
+
+      <AmountKeypadSheet
+        open={keypadTarget !== null}
+        onClose={() => {
+          setKeypadTarget(null);
+        }}
+        title={keypadTarget === 'fee' ? 'Transfer Fee' : 'Schedule Amount'}
+        state={keypadState}
+        onChange={setKeypadState}
+        onApply={(evaluated) => {
+          const val = Number.isSafeInteger(Number(evaluated.display))
+            ? Math.max(0, Number(evaluated.display))
+            : 0;
+          if (keypadTarget === 'fee') {
+            setDraft((prev) => ({ ...prev, feeAmount: val }));
+          } else if (keypadTarget === 'amount') {
+            setDraft((prev) => ({ ...prev, amount: val > 0 ? val : null }));
+          }
+          setFormError(null);
+        }}
+      />
     </div>
   );
 }

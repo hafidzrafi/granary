@@ -234,8 +234,8 @@ export function CategoriesManager() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-center justify-end gap-3 md:justify-between">
+        <div className="hidden md:block">
           <h2 className="font-display text-lg font-semibold text-ink">Categories</h2>
           <p className="text-xs text-ink-muted">
             Organize two-level income and expense categories. Archived items remain in past records in grayscale.

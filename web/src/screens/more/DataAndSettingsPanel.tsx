@@ -241,7 +241,7 @@ export function DataAndSettingsPanel() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div>
+      <div className="hidden md:block">
         <h2 className="font-display text-lg font-semibold text-ink">Settings & Data</h2>
         <p className="text-xs text-ink-muted">
           Configure appearance, budget periods, financial runway burn, Excel workbooks, and SQLite backups.

@@ -61,7 +61,7 @@ const SECTION_GROUPS: readonly MoreSectionGroup[] = [
       {
         id: 'schedules',
         label: 'Repeat Schedules',
-        description: 'Recurring transactions across 13 repeat cadences',
+        description: 'Recurring transactions across 14 repeat cadences',
         icon: Repeat,
         dotClass: 'bg-fill-warning',
       },
@@ -213,7 +213,7 @@ export function MoreScreen() {
         )}
       >
         {mobileDetailOpen ? (
-          <div className="sticky top-0 z-10 flex items-center gap-2 border-b-2 border-line bg-rail px-3 py-2 md:hidden">
+          <div className="sticky top-14 z-10 flex items-center gap-2 border-b-2 border-line bg-rail px-3 py-2 md:hidden">
             <Button
               variant="ghost"
               size="sm"

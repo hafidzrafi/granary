@@ -1,4 +1,4 @@
-import { addMonths, jakartaMonth, parseIdr } from '@granary/shared';
+import { addMonths, jakartaMonth } from '@granary/shared';
 import type { EnvelopeTarget, RunwayBurnMode } from '@granary/shared';
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Target,
+  X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -16,6 +17,7 @@ import type { AmountTone } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { RibbonBadge } from '../../components/ui/RibbonBadge';
+import { RupiahInput } from '../../components/ui/RupiahInput';
 import { api, errorMessage, isAbortError } from '../../lib/api';
 import type {
   BudgetEnvelopeItem,
@@ -44,28 +46,12 @@ interface ResolvedTarget {
   readonly isOverride: boolean;
 }
 
-type AssignedParseResult =
-  | { readonly ok: true; readonly value: number }
-  | { readonly ok: false; readonly message: string };
-
 const CLOSED_MOVE_MODAL: MoveModalSeed = {
   open: false,
   fromId: null,
   toId: null,
   amount: null,
 };
-
-function parseAssignedInput(raw: string): AssignedParseResult {
-  const compact = raw.replaceAll(/\s+/g, '');
-  if (compact === '') {
-    return { ok: true, value: 0 };
-  }
-  try {
-    return { ok: true, value: parseIdr(compact) };
-  } catch {
-    return { ok: false, message: 'Enter whole Rupiah digits only (e.g. 500000 or 500.000).' };
-  }
-}
 
 function mergeSummary(prev: BudgetScreenData | null, summary: BudgetSummary): BudgetScreenData | null {
   if (prev === null || prev.budget.month !== summary.month) return prev;
@@ -100,7 +86,7 @@ export function BudgetScreen() {
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  const [assignedDrafts, setAssignedDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [assignedDrafts, setAssignedDrafts] = useState<Readonly<Record<string, number | null>>>({});
   const [savingCategoryIds, setSavingCategoryIds] = useState<ReadonlySet<string>>(() => new Set());
   const [rowErrors, setRowErrors] = useState<Readonly<Record<string, string>>>({});
   const [updatingBurnMode, setUpdatingBurnMode] = useState(false);
@@ -203,7 +189,7 @@ export function BudgetScreen() {
   const clearDraft = useCallback((categoryId: string) => {
     setAssignedDrafts((prev) => {
       if (!Object.hasOwn(prev, categoryId)) return prev;
-      const next: Record<string, string> = {};
+      const next: Record<string, number | null> = {};
       for (const [key, value] of Object.entries(prev)) {
         if (key !== categoryId) next[key] = value;
       }
@@ -224,20 +210,17 @@ export function BudgetScreen() {
 
   const handleSaveAssigned = useCallback(
     async (env: BudgetEnvelopeItem, explicitValue?: number): Promise<void> => {
+      const hasDraft = Object.hasOwn(assignedDrafts, env.categoryId);
+      const draftValue = hasDraft ? assignedDrafts[env.categoryId] : undefined;
       const targetValue =
         explicitValue !== undefined
-          ? ({ ok: true, value: explicitValue } as const)
-          : parseAssignedInput(
-              assignedDrafts[env.categoryId] ?? formatRupiah(env.assigned, { withPrefix: false }),
-            );
-
-      if (!targetValue.ok) {
-        setRowErrors((prev) => ({ ...prev, [env.categoryId]: targetValue.message }));
-        return;
-      }
+          ? explicitValue
+          : draftValue === undefined
+            ? env.assigned
+            : (draftValue ?? 0);
 
       clearRowError(env.categoryId);
-      if (targetValue.value === env.assigned) {
+      if (targetValue === env.assigned) {
         clearDraft(env.categoryId);
         return;
       }
@@ -248,7 +231,7 @@ export function BudgetScreen() {
         return next;
       });
       try {
-        const summary = await api.budget.setEnvelopeAssigned(month, env.categoryId, targetValue.value);
+        const summary = await api.budget.setEnvelopeAssigned(month, env.categoryId, targetValue);
         setData((prev) => mergeSummary(prev, summary));
         clearDraft(env.categoryId);
         notifyMutation();
@@ -302,59 +285,58 @@ export function BudgetScreen() {
 
   const renderAssignedEditor = (env: BudgetEnvelopeItem, compactDesktop: boolean) => {
     const isSaving = savingCategoryIds.has(env.categoryId);
-    const rawDraft = assignedDrafts[env.categoryId];
-    const displayValue = rawDraft ?? formatRupiah(env.assigned, { withPrefix: false });
-    const parsedDraft = rawDraft === undefined ? null : parseAssignedInput(rawDraft);
-    const isDirty =
-      rawDraft !== undefined && (parsedDraft === null || !parsedDraft.ok || parsedDraft.value !== env.assigned);
+    const hasDraft = Object.hasOwn(assignedDrafts, env.categoryId);
+    const currentValue = hasDraft ? (assignedDrafts[env.categoryId] ?? null) : env.assigned;
+    const effectiveValue = currentValue ?? 0;
+    const isDirty = hasDraft && effectiveValue !== env.assigned;
     const rowError = rowErrors[env.categoryId];
 
     return (
       <div className="flex flex-col gap-1">
         <div className={cx('flex items-center gap-1.5', compactDesktop && 'justify-end')}>
-          <div className={cx('relative flex items-center', compactDesktop ? 'w-36' : 'flex-1')}>
-            <span className="pointer-events-none absolute left-2.5 font-mono text-[11px] font-semibold text-ink-muted">
-              Rp
-            </span>
-            <input
-              type="text"
-              inputMode="numeric"
-              aria-label={`Assigned amount for ${env.name}`}
-              value={displayValue}
-              disabled={isSaving}
-              onChange={(event) => {
-                const nextValue = event.target.value;
-                setAssignedDrafts((prev) => ({ ...prev, [env.categoryId]: nextValue }));
-                clearRowError(env.categoryId);
-              }}
-              onKeyDown={(event) => {
-                handleAssignedKeyDown(event, env);
-              }}
-              className={cx(
-                'w-full rounded-control border-[1.5px] bg-canvas pr-2.5 pl-8 text-right font-mono text-[13px] font-semibold text-ink tabular-nums',
-                'transition-colors duration-120 ease-out focus:border-keyline',
-                compactDesktop ? 'min-h-9' : 'min-h-11',
-                rowError !== undefined
-                  ? 'border-expense'
-                  : isDirty
-                    ? 'border-available'
-                    : 'border-line-strong',
-              )}
-            />
-          </div>
+          <RupiahInput
+            compact
+            allowEmpty
+            aria-label={`Assigned amount for ${env.name}`}
+            value={currentValue}
+            disabled={isSaving}
+            onChange={(nextValue) => {
+              setAssignedDrafts((prev) => ({ ...prev, [env.categoryId]: nextValue }));
+              clearRowError(env.categoryId);
+            }}
+            onKeyDown={(event) => {
+              handleAssignedKeyDown(event, env);
+            }}
+            className={compactDesktop ? 'w-36' : 'flex-1'}
+            inputClassName="text-right"
+          />
           {isDirty ? (
-            <Button
-              variant="solid"
-              tone="available"
-              size="icon"
-              disabled={isSaving}
-              aria-label={`Save assigned amount for ${env.name}`}
-              onClick={() => {
-                void handleSaveAssigned(env);
-              }}
-            >
-              <Check size={16} strokeWidth={1.75} aria-hidden="true" />
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                variant="solid"
+                tone="available"
+                size="icon"
+                disabled={isSaving}
+                aria-label={`Save assigned amount for ${env.name}`}
+                onClick={() => {
+                  void handleSaveAssigned(env);
+                }}
+              >
+                <Check size={16} strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                disabled={isSaving}
+                aria-label={`Cancel assigned edit for ${env.name}`}
+                onClick={() => {
+                  clearDraft(env.categoryId);
+                  clearRowError(env.categoryId);
+                }}
+              >
+                <X size={15} strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            </div>
           ) : null}
         </div>
         {rowError !== undefined ? (
@@ -514,20 +496,8 @@ export function BudgetScreen() {
                   </p>
                 </div>
 
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  {data.budget.readyToAssign > 0 ? (
-                    <Button
-                      variant="solid"
-                      tone="available"
-                      size="md"
-                      onClick={() => {
-                        openMoveMoney({ fromId: 'READY_TO_ASSIGN' });
-                      }}
-                    >
-                      <ArrowLeftRight size={16} strokeWidth={1.75} aria-hidden="true" />
-                      Move Money
-                    </Button>
-                  ) : data.budget.readyToAssign < 0 ? (
+                {data.budget.readyToAssign < 0 ? (
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
                     <Button
                       variant="solid"
                       tone="expense"
@@ -542,20 +512,8 @@ export function BudgetScreen() {
                       <AlertTriangle size={16} strokeWidth={1.75} aria-hidden="true" />
                       Reallocate
                     </Button>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      tone="neutral"
-                      size="sm"
-                      onClick={() => {
-                        openMoveMoney();
-                      }}
-                    >
-                      <ArrowLeftRight size={15} strokeWidth={1.75} aria-hidden="true" />
-                      Move Money
-                    </Button>
-                  )}
-                </div>
+                  </div>
+                ) : null}
               </div>
 
               <dl className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-line pt-2.5 text-xs">
@@ -783,7 +741,11 @@ export function BudgetScreen() {
                             >
                               <td className="px-4 py-2.5 align-middle">
                                 <div className="flex flex-col items-start gap-1">
-                                  <RibbonBadge colorKey={env.categoryId} archived={env.isArchived}>
+                                  <RibbonBadge
+                                    colorKey={env.categoryId}
+                                    colorName={env.icon || null}
+                                    archived={env.isArchived}
+                                  >
                                     {env.name}
                                   </RibbonBadge>
                                   {env.rollover > 0 ? (
@@ -915,7 +877,11 @@ export function BudgetScreen() {
                           className={cx('flex flex-col gap-2.5 px-4 py-3', env.isArchived && 'opacity-75')}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <RibbonBadge colorKey={env.categoryId} archived={env.isArchived}>
+                            <RibbonBadge
+                              colorKey={env.categoryId}
+                              colorName={env.icon || null}
+                              archived={env.isArchived}
+                            >
                               {env.name}
                             </RibbonBadge>
                             {isOverspent ? (

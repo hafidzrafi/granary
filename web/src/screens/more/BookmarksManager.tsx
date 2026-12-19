@@ -1,8 +1,24 @@
-import { parseIdr } from '@granary/shared';
 import type { TransactionType } from '@granary/shared';
-import { ArrowDown, ArrowRight, ArrowUp, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
-import { classifyTransferPair } from '../../components/entry/AccountGridPicker';
+import {
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowRight,
+  ArrowUp,
+  ChevronRight,
+  GripVertical,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import {
+  AccountGridPicker,
+  classifyTransferPair,
+  type AccountPickerTarget,
+} from '../../components/entry/AccountGridPicker';
+import { AmountKeypadSheet } from '../../components/entry/AmountKeypad';
+import { CategoryPicker } from '../../components/entry/CategoryPicker';
 import { useEntry } from '../../components/layout/AppShell';
 import { AmountText } from '../../components/ui/AmountText';
 import { Button } from '../../components/ui/Button';
@@ -10,9 +26,17 @@ import { Card } from '../../components/ui/Card';
 import { ModalSheet } from '../../components/ui/ModalSheet';
 import { RibbonBadge } from '../../components/ui/RibbonBadge';
 import type { RibbonTone } from '../../components/ui/RibbonBadge';
+import { RupiahInput } from '../../components/ui/RupiahInput';
 import { api, errorMessage, isAbortError } from '../../lib/api';
-import type { AccountWithBalance, BookmarkRecord, CategoryTreeNode } from '../../lib/api';
+import type {
+  AccountWithBalance,
+  BookmarkRecord,
+  CategoryTreeNode,
+  GroupedAccounts,
+} from '../../lib/api';
+import { createCalculatorState, type CalculatorState } from '../../lib/calculator';
 import { cx } from '../../lib/cx';
+import { reorderArray, useTouchReorder } from '../../lib/useTouchReorder';
 
 interface BookmarkDraft {
   readonly name: string;
@@ -20,14 +44,16 @@ interface BookmarkDraft {
   readonly accountId: string;
   readonly toAccountId: string;
   readonly categoryId: string;
-  readonly amountText: string;
-  readonly feeAmountText: string;
+  readonly amount: number | null;
+  readonly feeAmount: number | null;
   readonly note: string;
   readonly description: string;
 }
 
 interface FlatCategoryOption {
   readonly id: string;
+  readonly colorKey: string;
+  readonly colorName: string | null;
   readonly label: string;
   readonly type: 'income' | 'expense';
   readonly isArchived: boolean;
@@ -50,6 +76,8 @@ function flattenCategories(nodes: readonly CategoryTreeNode[]): FlatCategoryOpti
   for (const parent of nodes) {
     result.push({
       id: parent.id,
+      colorKey: parent.id,
+      colorName: parent.icon || null,
       label: parent.name,
       type: parent.type,
       isArchived: parent.isArchived,
@@ -57,6 +85,8 @@ function flattenCategories(nodes: readonly CategoryTreeNode[]): FlatCategoryOpti
     for (const child of parent.children) {
       result.push({
         id: child.id,
+        colorKey: parent.id,
+        colorName: child.icon || parent.icon || null,
         label: `${parent.name} / ${child.name}`,
         type: child.type,
         isArchived: child.isArchived || parent.isArchived,
@@ -74,8 +104,8 @@ function buildEmptyDraft(accounts: readonly AccountWithBalance[]): BookmarkDraft
     accountId: firstActive?.id ?? '',
     toAccountId: '',
     categoryId: '',
-    amountText: '0',
-    feeAmountText: '0',
+    amount: 0,
+    feeAmount: 0,
     note: '',
     description: '',
   };
@@ -84,6 +114,7 @@ function buildEmptyDraft(accounts: readonly AccountWithBalance[]): BookmarkDraft
 export function BookmarksManager() {
   const { mutationVersion, notifyMutation } = useEntry();
   const [bookmarks, setBookmarks] = useState<readonly BookmarkRecord[]>([]);
+  const [accountGroups, setAccountGroups] = useState<readonly GroupedAccounts[]>([]);
   const [accounts, setAccounts] = useState<readonly AccountWithBalance[]>([]);
   const [categories, setCategories] = useState<readonly CategoryTreeNode[]>([]);
   const [loading, setLoading] = useState(true);
@@ -98,10 +129,13 @@ export function BookmarksManager() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [accountPickerOpen, setAccountPickerOpen] = useState(false);
+  const [transferPickerTarget, setTransferPickerTarget] = useState<'from' | 'to'>('from');
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const [keypadTarget, setKeypadTarget] = useState<'amount' | 'fee' | null>(null);
+  const [keypadState, setKeypadState] = useState<CalculatorState>(() => createCalculatorState(0));
+
   const nameId = useId();
-  const accountId = useId();
-  const toAccountId = useId();
-  const categoryId = useId();
   const amountId = useId();
   const feeId = useId();
   const noteId = useId();
@@ -119,6 +153,7 @@ export function BookmarksManager() {
     ])
       .then(([loadedBookmarks, loadedAccounts, loadedCategories]) => {
         setBookmarks(loadedBookmarks);
+        setAccountGroups(loadedAccounts.groups);
         setAccounts(loadedAccounts.accounts);
         setCategories(loadedCategories);
         setLoading(false);
@@ -141,19 +176,35 @@ export function BookmarksManager() {
 
   const flatCategories = useMemo(() => flattenCategories(categories), [categories]);
 
-  const categoryLabelById = useMemo(
-    () => new Map<string, string>(flatCategories.map((cat) => [cat.id, cat.label])),
+  const categoryById = useMemo(
+    () => new Map<string, FlatCategoryOption>(flatCategories.map((cat) => [cat.id, cat])),
     [flatCategories],
   );
 
-  const selectableAccounts = useMemo(
+  const pickerAccountGroups = useMemo<readonly GroupedAccounts[]>(
     () =>
-      accounts.filter(
-        (acc) =>
-          !acc.isHidden || acc.id === draft.accountId || acc.id === draft.toAccountId,
-      ),
-    [accounts, draft.accountId, draft.toAccountId],
+      accountGroups
+        .map((entry) => ({
+          ...entry,
+          accounts: entry.accounts.filter(
+            (acc) => !acc.isHidden || acc.id === draft.accountId || acc.id === draft.toAccountId,
+          ),
+        }))
+        .filter((entry) => entry.accounts.length > 0),
+    [accountGroups, draft.accountId, draft.toAccountId],
   );
+
+  const activeCategoryTree = useMemo<readonly CategoryTreeNode[]>(() => {
+    const filtered: CategoryTreeNode[] = [];
+    for (const parent of categories) {
+      if (parent.isArchived && parent.id !== draft.categoryId) continue;
+      filtered.push({
+        ...parent,
+        children: parent.children.filter((child) => !child.isArchived || child.id === draft.categoryId),
+      });
+    }
+    return filtered;
+  }, [categories, draft.categoryId]);
 
   const srcAccount = accountById.get(draft.accountId);
   const dstAccount = accountById.get(draft.toAccountId);
@@ -167,19 +218,21 @@ export function BookmarksManager() {
     draft.type === 'income' || (draft.type === 'transfer' && transferKind === 'inflow')
       ? 'income'
       : 'expense';
-  const selectableCategories = useMemo(
-    () =>
-      flatCategories.filter(
-        (cat) => cat.type === expectedCategoryType && (!cat.isArchived || cat.id === draft.categoryId),
-      ),
-    [flatCategories, expectedCategoryType, draft.categoryId],
-  );
+
+  const selectedCategoryOption = useMemo(() => {
+    const candidate = categoryById.get(draft.categoryId);
+    if (candidate === undefined || candidate.type !== expectedCategoryType) return null;
+    return candidate;
+  }, [categoryById, draft.categoryId, expectedCategoryType]);
 
   const openCreateModal = (): void => {
     setEditingBookmark(null);
     setDraft(buildEmptyDraft(accounts));
     setConfirmDelete(false);
     setFormError(null);
+    setAccountPickerOpen(false);
+    setCategoryPickerOpen(false);
+    setKeypadTarget(null);
     setModalOpen(true);
   };
 
@@ -191,39 +244,47 @@ export function BookmarksManager() {
       accountId: bookmark.accountId,
       toAccountId: bookmark.toAccountId ?? '',
       categoryId: bookmark.categoryId ?? '',
-      amountText: String(bookmark.amount),
-      feeAmountText: String(bookmark.feeAmount),
+      amount: bookmark.amount,
+      feeAmount: bookmark.feeAmount,
       note: bookmark.note,
       description: bookmark.description,
     });
     setConfirmDelete(false);
     setFormError(null);
+    setAccountPickerOpen(false);
+    setCategoryPickerOpen(false);
+    setKeypadTarget(null);
     setModalOpen(true);
   };
 
-  const handleMove = async (index: number, direction: -1 | 1): Promise<void> => {
-    const targetIndex = index + direction;
-    if (targetIndex < 0 || targetIndex >= bookmarks.length) return;
-    const current = bookmarks[index];
-    const target = bookmarks[targetIndex];
-    if (current === undefined || target === undefined) return;
+  const handleReorder = useCallback(
+    async (fromIndex: number, toIndex: number): Promise<void> => {
+      if (fromIndex === toIndex) return;
+      const nextList = reorderArray(bookmarks, fromIndex, toIndex);
+      setBookmarks(nextList);
+      setReordering(true);
+      setError(null);
+      try {
+        const updated = await api.bookmarks.reorder(nextList.map((item) => item.id));
+        setBookmarks(updated);
+        notifyMutation();
+      } catch (err: unknown) {
+        setError(errorMessage(err));
+        setRefreshTick((tick) => tick + 1);
+      } finally {
+        setReordering(false);
+      }
+    },
+    [bookmarks, notifyMutation],
+  );
 
-    const nextList = [...bookmarks];
-    nextList[index] = target;
-    nextList[targetIndex] = current;
-
-    setReordering(true);
-    setError(null);
-    try {
-      const updated = await api.bookmarks.reorder(nextList.map((item) => item.id));
-      setBookmarks(updated);
-      notifyMutation();
-    } catch (err: unknown) {
-      setError(errorMessage(err));
-    } finally {
-      setReordering(false);
-    }
-  };
+  const { containerRef, getHandleProps, getItemProps } = useTouchReorder<HTMLUListElement>({
+    itemCount: bookmarks.length,
+    disabled: reordering,
+    onReorder: (fromIndex, toIndex) => {
+      void handleReorder(fromIndex, toIndex);
+    },
+  });
 
   const handleTypeSwitch = (nextType: TransactionType): void => {
     setDraft((prev) => {
@@ -242,7 +303,7 @@ export function BookmarksManager() {
         nextType === 'income' || (nextType === 'transfer' && nextTransferKind === 'inflow')
           ? 'income'
           : 'expense';
-      const currentCat = flatCategories.find((c) => c.id === prev.categoryId);
+      const currentCat = categoryById.get(prev.categoryId);
       const keepCategory =
         nextAllowsCategory && currentCat !== undefined && currentCat.type === nextExpectedCatType;
       return {
@@ -250,10 +311,66 @@ export function BookmarksManager() {
         type: nextType,
         toAccountId: nextToAccountId,
         categoryId: keepCategory ? prev.categoryId : '',
-        feeAmountText: nextType === 'transfer' ? prev.feeAmountText : '0',
+        feeAmount: nextType === 'transfer' ? prev.feeAmount : 0,
       };
     });
     setFormError(null);
+  };
+
+  const handleAccountSelected = (pickedId: string, target: AccountPickerTarget): void => {
+    setDraft((prev) => {
+      const nextAccountId = target === 'to' ? prev.accountId : pickedId;
+      const nextToAccountId = target === 'to' ? pickedId : prev.toAccountId;
+      if (prev.type !== 'transfer') {
+        return { ...prev, accountId: nextAccountId };
+      }
+      const nextSrc = accountById.get(nextAccountId);
+      const nextDst = accountById.get(nextToAccountId);
+      const nextTransferKind = classifyTransferPair(nextSrc, nextDst);
+      const nextAllowsCategory = nextTransferKind === 'outflow' || nextTransferKind === 'inflow';
+      const nextExpectedCatType: 'income' | 'expense' =
+        nextTransferKind === 'inflow' ? 'income' : 'expense';
+      const currentCat = categoryById.get(prev.categoryId);
+      const keepCategory =
+        nextAllowsCategory && currentCat !== undefined && currentCat.type === nextExpectedCatType;
+      return {
+        ...prev,
+        accountId: nextAccountId,
+        toAccountId: nextToAccountId,
+        categoryId: keepCategory ? prev.categoryId : '',
+      };
+    });
+    setFormError(null);
+  };
+
+  const handleSwapTransferAccounts = (): void => {
+    setDraft((prev) => {
+      if (prev.type !== 'transfer') return prev;
+      const nextAccountId = prev.toAccountId;
+      const nextToAccountId = prev.accountId;
+      const nextSrc = accountById.get(nextAccountId);
+      const nextDst = accountById.get(nextToAccountId);
+      const nextTransferKind = classifyTransferPair(nextSrc, nextDst);
+      const nextAllowsCategory = nextTransferKind === 'outflow' || nextTransferKind === 'inflow';
+      const nextExpectedCatType: 'income' | 'expense' =
+        nextTransferKind === 'inflow' ? 'income' : 'expense';
+      const currentCat = categoryById.get(prev.categoryId);
+      const keepCategory =
+        nextAllowsCategory && currentCat !== undefined && currentCat.type === nextExpectedCatType;
+      return {
+        ...prev,
+        accountId: nextAccountId,
+        toAccountId: nextToAccountId,
+        categoryId: keepCategory ? prev.categoryId : '',
+      };
+    });
+    setFormError(null);
+  };
+
+  const openKeypadFor = (target: 'amount' | 'fee'): void => {
+    const initial = target === 'amount' ? (draft.amount ?? 0) : (draft.feeAmount ?? 0);
+    setKeypadState(createCalculatorState(Math.max(0, initial)));
+    setKeypadTarget(target);
   };
 
   const handleSave = async (): Promise<void> => {
@@ -267,21 +384,9 @@ export function BookmarksManager() {
       return;
     }
 
-    let parsedAmount = 0;
-    if (draft.amountText.trim() !== '') {
-      try {
-        parsedAmount = parseIdr(draft.amountText);
-      } catch {
-        setFormError('Amount must be a non-negative integer Rupiah value (use 0 for any amount).');
-        return;
-      }
-      if (parsedAmount < 0) {
-        setFormError('Amount cannot be negative.');
-        return;
-      }
-    }
+    const parsedAmount = Math.max(0, draft.amount ?? 0);
+    const parsedFee = draft.type === 'transfer' ? Math.max(0, draft.feeAmount ?? 0) : 0;
 
-    let parsedFee = 0;
     if (draft.type === 'transfer') {
       if (draft.toAccountId === '') {
         setFormError('Select a destination account for transfer bookmarks.');
@@ -291,35 +396,20 @@ export function BookmarksManager() {
         setFormError('Source and destination accounts must differ.');
         return;
       }
-      if (draft.feeAmountText.trim() !== '') {
-        try {
-          parsedFee = parseIdr(draft.feeAmountText);
-        } catch {
-          setFormError('Transfer fee must be a non-negative integer Rupiah value.');
-          return;
-        }
-        if (parsedFee < 0) {
-          setFormError('Transfer fee cannot be negative.');
-          return;
-        }
-      }
-      if (transferRequiresCategory && draft.categoryId === '') {
+      if (transferRequiresCategory && selectedCategoryOption === null) {
         setFormError('On-Budget to Off-Budget transfers require an expense category.');
         return;
       }
     }
 
-    const selectedCategory = flatCategories.find((cat) => cat.id === draft.categoryId);
     const effectiveCategoryId =
       draft.type === 'transfer'
-        ? transferAllowsCategory &&
-          selectedCategory !== undefined &&
-          selectedCategory.type === expectedCategoryType
-          ? selectedCategory.id
+        ? transferAllowsCategory && selectedCategoryOption !== null
+          ? selectedCategoryOption.id
           : null
-        : draft.categoryId === ''
-          ? null
-          : draft.categoryId;
+        : selectedCategoryOption !== null
+          ? selectedCategoryOption.id
+          : null;
 
     if (transferRequiresCategory && effectiveCategoryId === null) {
       setFormError('On-Budget to Off-Budget transfers require an expense category.');
@@ -333,7 +423,7 @@ export function BookmarksManager() {
       toAccountId: draft.type === 'transfer' ? draft.toAccountId : null,
       categoryId: effectiveCategoryId,
       amount: parsedAmount,
-      feeAmount: draft.type === 'transfer' ? parsedFee : 0,
+      feeAmount: parsedFee,
       note: draft.note.trim(),
       description: draft.description.trim(),
     };
@@ -379,8 +469,8 @@ export function BookmarksManager() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-start justify-end gap-3 md:justify-between">
+        <div className="hidden md:block">
           <div className="flex items-center gap-2">
             <h2 className="font-display text-lg font-semibold text-ink">Bookmarks</h2>
             <span className="font-mono text-xs text-ink-muted tabular-nums">({String(bookmarks.length)})</span>
@@ -431,21 +521,35 @@ export function BookmarksManager() {
         </Card>
       ) : (
         <Card flush>
-          <ul className="divide-y divide-line">
+          <ul ref={containerRef} className="divide-y divide-line">
             {bookmarks.map((bookmark, index) => {
               const srcName = accountById.get(bookmark.accountId)?.name ?? 'Account';
               const dstName =
                 bookmark.toAccountId !== null ? (accountById.get(bookmark.toAccountId)?.name ?? 'Destination') : null;
               const catName =
-                bookmark.categoryId !== null ? (categoryLabelById.get(bookmark.categoryId) ?? null) : null;
+                bookmark.categoryId !== null ? (categoryById.get(bookmark.categoryId)?.label ?? null) : null;
 
               return (
                 <li
                   key={bookmark.id}
-                  className="flex flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  {...getItemProps(index)}
+                  className={cx(
+                    'flex flex-col gap-2.5 px-3 py-3 transition-colors duration-120 sm:flex-row sm:items-center sm:justify-between',
+                    'data-[dragging=true]:bg-elevated data-[dragging=true]:opacity-75',
+                    'data-[drop-target=true]:bg-elevated/70 data-[drop-target=true]:ring-2 data-[drop-target=true]:ring-inset data-[drop-target=true]:ring-keyline',
+                  )}
                 >
-                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
                     <div className="flex shrink-0 items-center gap-0.5 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={reordering || bookmarks.length < 2}
+                        aria-label={`Drag to reorder ${bookmark.name}`}
+                        {...getHandleProps(index)}
+                        className="inline-flex min-h-11 min-w-11 shrink-0 cursor-grab items-center justify-center rounded-control text-ink-muted hover:bg-elevated hover:text-ink active:cursor-grabbing disabled:cursor-default disabled:opacity-35 md:min-h-9 md:min-w-9"
+                      >
+                        <GripVertical size={16} strokeWidth={1.75} aria-hidden="true" />
+                      </button>
                       <Button
                         variant="ghost"
                         size="icon"
@@ -453,7 +557,7 @@ export function BookmarksManager() {
                         aria-label={`Move ${bookmark.name} up`}
                         title="Move up"
                         onClick={() => {
-                          void handleMove(index, -1);
+                          void handleReorder(index, index - 1);
                         }}
                       >
                         <ArrowUp size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -465,7 +569,7 @@ export function BookmarksManager() {
                         aria-label={`Move ${bookmark.name} down`}
                         title="Move down"
                         onClick={() => {
-                          void handleMove(index, 1);
+                          void handleReorder(index, index + 1);
                         }}
                       >
                         <ArrowDown size={15} strokeWidth={1.75} aria-hidden="true" />
@@ -534,6 +638,7 @@ export function BookmarksManager() {
         }}
         title={editingBookmark === null ? 'New Bookmark' : `Edit ${editingBookmark.name}`}
         placement="center"
+        mobilePresentation="fullscreen"
       >
         <form
           onSubmit={(event) => {
@@ -591,93 +696,22 @@ export function BookmarksManager() {
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={accountId} className="text-xs font-bold text-ink-muted">
-                {draft.type === 'transfer' ? 'From Account' : 'Account'}
-              </label>
-              <select
-                id={accountId}
-                required
-                value={draft.accountId}
-                onChange={(event) => {
-                  setDraft((prev) => ({ ...prev, accountId: event.target.value }));
-                  setFormError(null);
-                }}
-                className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
-              >
-                <option value="">Select account...</option>
-                {selectableAccounts.map((acc) => (
-                  <option key={acc.id} value={acc.id}>
-                    {acc.name} ({acc.isOnBudget ? 'On-Budget' : 'Off-Budget'})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {draft.type === 'transfer' ? (
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor={toAccountId} className="text-xs font-bold text-ink-muted">
-                  To Account
-                </label>
-                <select
-                  id={toAccountId}
-                  required
-                  value={draft.toAccountId}
-                  onChange={(event) => {
-                    setDraft((prev) => ({ ...prev, toAccountId: event.target.value }));
-                    setFormError(null);
-                  }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
-                >
-                  <option value="">Select destination...</option>
-                  {selectableAccounts
-                    .filter((acc) => acc.id !== draft.accountId)
-                    .map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.name} ({acc.isOnBudget ? 'On-Budget' : 'Off-Budget'})
-                      </option>
-                    ))}
-                </select>
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                <label htmlFor={categoryId} className="text-xs font-bold text-ink-muted">
-                  Category
-                </label>
-                <select
-                  id={categoryId}
-                  value={draft.categoryId}
-                  onChange={(event) => {
-                    setDraft((prev) => ({ ...prev, categoryId: event.target.value }));
-                    setFormError(null);
-                  }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
-                >
-                  <option value="">Uncategorized</option>
-                  {selectableCategories.map((cat) => (
-                    <option key={cat.id} value={cat.id}>
-                      {cat.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
               <label htmlFor={amountId} className="text-xs font-bold text-ink-muted">
                 Default Amount (IDR, 0 = Any)
               </label>
-              <input
+              <RupiahInput
                 id={amountId}
-                type="text"
-                inputMode="numeric"
-                value={draft.amountText}
-                onChange={(event) => {
-                  setDraft((prev) => ({ ...prev, amountText: event.target.value }));
+                value={draft.amount}
+                allowEmpty
+                placeholder="0"
+                disabled={saving}
+                onChange={(nextValue) => {
+                  setDraft((prev) => ({ ...prev, amount: nextValue }));
                   setFormError(null);
                 }}
-                className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 font-mono text-sm font-semibold text-ink tabular-nums"
+                onOpenKeypad={() => {
+                  openKeypadFor('amount');
+                }}
               />
             </div>
 
@@ -686,49 +720,179 @@ export function BookmarksManager() {
                 <label htmlFor={feeId} className="text-xs font-bold text-ink-muted">
                   Transfer Fee (IDR)
                 </label>
-                <input
+                <RupiahInput
                   id={feeId}
-                  type="text"
-                  inputMode="numeric"
-                  value={draft.feeAmountText}
-                  onChange={(event) => {
-                    setDraft((prev) => ({ ...prev, feeAmountText: event.target.value }));
+                  value={draft.feeAmount}
+                  allowEmpty
+                  placeholder="0"
+                  disabled={saving}
+                  onChange={(nextValue) => {
+                    setDraft((prev) => ({ ...prev, feeAmount: nextValue }));
                     setFormError(null);
                   }}
-                  className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 font-mono text-sm font-semibold text-ink tabular-nums"
+                  onOpenKeypad={() => {
+                    openKeypadFor('fee');
+                  }}
                 />
               </div>
             ) : null}
           </div>
 
+          {draft.type === 'transfer' ? (
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-bold text-ink-muted">Transfer Accounts</span>
+              <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransferPickerTarget('from');
+                    setAccountPickerOpen(true);
+                  }}
+                  className="flex min-h-11 cursor-pointer flex-col items-start justify-center rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-1.5 text-left transition-colors duration-120 hover:border-keyline"
+                >
+                  <span className="text-[10px] font-bold text-ink-muted">From</span>
+                  <span className="w-full truncate text-xs font-bold text-ink">
+                    {srcAccount?.name ?? 'Select source'}
+                  </span>
+                </button>
+
+                <Button
+                  variant="outline"
+                  size="icon"
+                  aria-label="Swap source and destination accounts"
+                  onClick={handleSwapTransferAccounts}
+                >
+                  <ArrowLeftRight size={16} strokeWidth={1.75} aria-hidden="true" />
+                </Button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTransferPickerTarget('to');
+                    setAccountPickerOpen(true);
+                  }}
+                  className="flex min-h-11 cursor-pointer flex-col items-start justify-center rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-1.5 text-left transition-colors duration-120 hover:border-keyline"
+                >
+                  <span className="text-[10px] font-bold text-ink-muted">To</span>
+                  <span className="w-full truncate text-xs font-bold text-ink">
+                    {dstAccount?.name ?? 'Select destination'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-bold text-ink-muted">Account</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountPickerOpen(true);
+                  }}
+                  className="flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-2 text-left transition-colors duration-120 hover:border-keyline"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate text-sm font-semibold text-ink">
+                      {srcAccount?.name ?? 'Select account...'}
+                    </span>
+                    {srcAccount !== undefined && !srcAccount.isOnBudget ? (
+                      <RibbonBadge tone="available" className="px-1.5 py-0 text-[10px]">
+                        Off-Budget
+                      </RibbonBadge>
+                    ) : null}
+                  </div>
+                  <ChevronRight size={16} strokeWidth={1.75} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-bold text-ink-muted">Category</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategoryPickerOpen(true);
+                    }}
+                    className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 py-2 text-left transition-colors duration-120 hover:border-keyline"
+                  >
+                    {selectedCategoryOption !== null ? (
+                      <RibbonBadge
+                        colorKey={selectedCategoryOption.colorKey}
+                        colorName={selectedCategoryOption.colorName}
+                        archived={selectedCategoryOption.isArchived}
+                      >
+                        {selectedCategoryOption.label}
+                      </RibbonBadge>
+                    ) : (
+                      <span className="truncate text-sm font-semibold text-ink-muted">Uncategorized</span>
+                    )}
+                    <ChevronRight size={16} strokeWidth={1.75} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                  </button>
+                  {selectedCategoryOption !== null ? (
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      aria-label="Clear category"
+                      onClick={() => {
+                        setDraft((prev) => ({ ...prev, categoryId: '' }));
+                      }}
+                    >
+                      <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          )}
+
           {draft.type === 'transfer' && transferAllowsCategory ? (
             <div className="flex flex-col gap-1.5">
-              <label htmlFor={categoryId} className="text-xs font-bold text-ink-muted">
+              <span className="text-xs font-bold text-ink-muted">
                 {transferRequiresCategory
                   ? 'Expense Category (Required)'
                   : 'Income Category (Optional)'}
-              </label>
-              <select
-                id={categoryId}
-                required={transferRequiresCategory}
-                value={
-                  selectableCategories.some((cat) => cat.id === draft.categoryId)
-                    ? draft.categoryId
-                    : ''
-                }
-                onChange={(event) => {
-                  setDraft((prev) => ({ ...prev, categoryId: event.target.value }));
-                  setFormError(null);
-                }}
-                className="min-h-11 rounded-control border-[1.5px] border-line-strong bg-canvas px-3 text-sm font-semibold text-ink"
-              >
-                <option value="">{transferRequiresCategory ? 'Select category...' : 'None'}</option>
-                {selectableCategories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.label}
-                  </option>
-                ))}
-              </select>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategoryPickerOpen(true);
+                  }}
+                  className={cx(
+                    'flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] bg-canvas px-3 py-2 text-left transition-colors duration-120 hover:border-keyline',
+                    transferRequiresCategory && selectedCategoryOption === null
+                      ? 'border-expense'
+                      : 'border-line-strong',
+                  )}
+                >
+                  {selectedCategoryOption !== null ? (
+                    <RibbonBadge
+                      colorKey={selectedCategoryOption.colorKey}
+                      colorName={selectedCategoryOption.colorName}
+                      archived={selectedCategoryOption.isArchived}
+                    >
+                      {selectedCategoryOption.label}
+                    </RibbonBadge>
+                  ) : (
+                    <span className="truncate text-sm font-semibold text-ink-muted">
+                      {transferRequiresCategory ? 'Select expense category...' : 'None (Optional)'}
+                    </span>
+                  )}
+                  <ChevronRight size={16} strokeWidth={1.75} className="shrink-0 text-ink-muted" aria-hidden="true" />
+                </button>
+                {!transferRequiresCategory && selectedCategoryOption !== null ? (
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    aria-label="Clear category"
+                    onClick={() => {
+                      setDraft((prev) => ({ ...prev, categoryId: '' }));
+                    }}
+                  >
+                    <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 
@@ -809,6 +973,64 @@ export function BookmarksManager() {
           </div>
         </form>
       </ModalSheet>
+
+      <AccountGridPicker
+        open={accountPickerOpen}
+        onClose={() => {
+          setAccountPickerOpen(false);
+        }}
+        mode={draft.type === 'transfer' ? 'transfer' : 'single'}
+        selectedAccountId={draft.accountId || null}
+        toAccountId={draft.toAccountId || null}
+        activeTransferTarget={transferPickerTarget}
+        feeAmount={draft.feeAmount ?? 0}
+        transferCategoryName={selectedCategoryOption?.label ?? null}
+        onSelectAccount={handleAccountSelected}
+        onSwapTransfer={handleSwapTransferAccounts}
+        onOpenFeeKeypad={() => {
+          setAccountPickerOpen(false);
+          openKeypadFor('fee');
+        }}
+        onOpenTransferCategory={() => {
+          setCategoryPickerOpen(true);
+        }}
+        groups={pickerAccountGroups}
+      />
+
+      <CategoryPicker
+        open={categoryPickerOpen}
+        onClose={() => {
+          setCategoryPickerOpen(false);
+        }}
+        type={expectedCategoryType}
+        selectedId={selectedCategoryOption?.id ?? null}
+        onSelect={(pickedCategoryId) => {
+          setDraft((prev) => ({ ...prev, categoryId: pickedCategoryId }));
+          setFormError(null);
+        }}
+        categories={activeCategoryTree}
+      />
+
+      <AmountKeypadSheet
+        open={keypadTarget !== null}
+        onClose={() => {
+          setKeypadTarget(null);
+        }}
+        title={keypadTarget === 'fee' ? 'Transfer Fee' : 'Default Amount'}
+        state={keypadState}
+        onChange={setKeypadState}
+        onApply={(evaluated) => {
+          const val = Number.isSafeInteger(Number(evaluated.display))
+            ? Math.max(0, Number(evaluated.display))
+            : 0;
+          if (keypadTarget === 'fee') {
+            setDraft((prev) => ({ ...prev, feeAmount: val }));
+          } else if (keypadTarget === 'amount') {
+            setDraft((prev) => ({ ...prev, amount: val }));
+          }
+          setFormError(null);
+        }}
+      />
     </div>
   );
 }
