@@ -21,6 +21,7 @@ credentials.json
 *.db-shm
 
 # Test artifacts and OS files
+.vitest/
 test-results/
 playwright-report/
 .DS_Store

@@ -55,7 +55,7 @@ Granary organizes workflows across five tabs:
 - **Stats:** Weekly, Monthly, Annually, and custom Period breakdowns with SVG donut charts, ranked categories, and 8-month category/subcategory drill-downs.
 - **Accounts:** Asset and Liability Net Worth summary, account groups, ordering, hidden accounts, 6-month Net Worth and deposit/withdrawal charts, and per-account ledgers.
 - **Budget:** Zero-based monthly envelopes with rollover, `Ready to Assign`, atomic `Move Money`, `Age of Money` (FIFO), `Daily Spend Allowance`, and `Financial Runway` (`avg_3m` and `assigned_burn`).
-- **More:** Two-level categories, `Transfer-Expense` on-budget account rules, 13-cadence repeat schedules, bookmarks, Dark/Light/System themes, Excel import (with dry-run preview) and export, and atomic SQLite `VACUUM INTO` backup downloads.
+- **More:** Two-level categories, `Transfer-Expense` on-budget account rules, 14-cadence repeat schedules, bookmarks, Dark/Light/System themes, Excel import (with dry-run preview) and export, and atomic SQLite `VACUUM INTO` backup downloads.
 
 Intentional non-goals for `v0.1.0`: single-user local-first deployment (no cloud sync or user auth), IDR-only integer amounts (no FX conversion), no automated bank scraping, and no credit card billing cycles or installment plans.
 

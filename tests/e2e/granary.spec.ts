@@ -52,6 +52,9 @@ async function openEntrySurface(page: Page, isMobile: boolean): Promise<Locator>
     await page.getByRole('button', { name: 'New transaction' }).click();
     const dialog = page.getByRole('dialog', { name: 'New Entry' });
     await expect(dialog).toBeVisible();
+    // P1-7: fresh mobile New Entry auto-opens the Entry Amount keypad
+    const keypadDialog = page.getByRole('dialog', { name: 'Entry Amount' });
+    await expect(keypadDialog).toBeVisible();
     return dialog;
   }
   const aside = page.locator('aside[aria-label="Transaction entry"]');
@@ -59,11 +62,21 @@ async function openEntrySurface(page: Page, isMobile: boolean): Promise<Locator>
   return aside;
 }
 
+async function dismissMobileAmountKeypadIfOpen(page: Page): Promise<void> {
+  const keypadDialog = page.getByRole('dialog', { name: 'Entry Amount' });
+  if (await keypadDialog.isVisible()) {
+    await keypadDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(keypadDialog).toBeHidden();
+  }
+}
+
 async function setEntryAmount(page: Page, entryRoot: Locator, isMobile: boolean, digits: string): Promise<void> {
   if (isMobile) {
-    await entryRoot.getByRole('button', { name: 'Keypad', exact: true }).click();
     const keypadDialog = page.getByRole('dialog', { name: 'Entry Amount' });
-    await expect(keypadDialog).toBeVisible();
+    if (!(await keypadDialog.isVisible())) {
+      await entryRoot.getByRole('button', { name: /Amount/i }).click();
+      await expect(keypadDialog).toBeVisible();
+    }
     await enterAmountOnKeypad(keypadDialog, digits);
     await keypadDialog.getByRole('button', { name: 'Apply', exact: true }).click();
     await expect(keypadDialog).toBeHidden();
@@ -175,10 +188,22 @@ test.describe('Granary v0.1.0 E2E journeys', () => {
     // 1. Create Income transaction via UI
     {
       const entry = await openEntrySurface(page, isMobile);
+      if (isMobile) {
+        await dismissMobileAmountKeypadIfOpen(page);
+      }
       await entry.getByRole('tab', { name: 'Income', exact: true }).click();
       await setEntryAmount(page, entry, isMobile, '3000000');
-      await entry.getByRole('button', { name: /Category/i }).click();
-      await pickCategory(page, 'Salary', 'Income Category');
+      if (isMobile) {
+        // Mobile auto-advances Amount -> Income Category -> Select Account
+        await pickCategory(page, 'Salary', 'Income Category');
+        const accountDialog = page.getByRole('dialog', { name: 'Select Account' });
+        await expect(accountDialog).toBeVisible();
+        await accountDialog.getByRole('button', { name: /Main Bank/i }).click();
+        await expect(accountDialog).toBeHidden();
+      } else {
+        await entry.getByRole('button', { name: /Category/i }).click();
+        await pickCategory(page, 'Salary', 'Income Category');
+      }
       await entry.getByPlaceholder('Merchant or memo').fill('E2E Monthly Salary');
       await entry.getByRole('button', { name: 'Save Entry', exact: true }).click();
       await expect(page.getByText('E2E Monthly Salary')).toBeVisible();
@@ -187,10 +212,20 @@ test.describe('Granary v0.1.0 E2E journeys', () => {
     // 2. Create Expense transaction via UI
     {
       const entry = await openEntrySurface(page, isMobile);
-      await entry.getByRole('tab', { name: 'Expenses', exact: true }).click();
+      if (!isMobile) {
+        await entry.getByRole('tab', { name: 'Expenses', exact: true }).click();
+      }
       await setEntryAmount(page, entry, isMobile, '150000');
-      await entry.getByRole('button', { name: /Category/i }).click();
-      await pickCategory(page, 'Food', 'Expense Category');
+      if (isMobile) {
+        await pickCategory(page, 'Food', 'Expense Category');
+        const accountDialog = page.getByRole('dialog', { name: 'Select Account' });
+        await expect(accountDialog).toBeVisible();
+        await accountDialog.getByRole('button', { name: /Main Bank/i }).click();
+        await expect(accountDialog).toBeHidden();
+      } else {
+        await entry.getByRole('button', { name: /Category/i }).click();
+        await pickCategory(page, 'Food', 'Expense Category');
+      }
       await entry.getByPlaceholder('Merchant or memo').fill('E2E Warung Lunch');
       await entry.getByRole('button', { name: 'Save Entry', exact: true }).click();
       await expect(page.getByText('E2E Warung Lunch')).toBeVisible();
@@ -199,8 +234,17 @@ test.describe('Granary v0.1.0 E2E journeys', () => {
     // 3. Create Manual Split transaction (verifying Remaining: Rp 0 parity guard)
     {
       const entry = await openEntrySurface(page, isMobile);
-      await entry.getByRole('tab', { name: 'Expenses', exact: true }).click();
+      if (!isMobile) {
+        await entry.getByRole('tab', { name: 'Expenses', exact: true }).click();
+      }
       await setEntryAmount(page, entry, isMobile, '200000');
+      if (isMobile) {
+        // Dismiss auto-advanced Expense Category picker so we can switch to Split mode
+        const catDialog = page.getByRole('dialog', { name: 'Expense Category' });
+        await expect(catDialog).toBeVisible();
+        await catDialog.getByRole('button', { name: 'Close', exact: true }).click();
+        await expect(catDialog).toBeHidden();
+      }
       await entry.getByRole('button', { name: '+ Split', exact: true }).click();
 
       const splitDialog = page.getByRole('dialog', { name: 'Split Expense' });
@@ -247,8 +291,18 @@ test.describe('Granary v0.1.0 E2E journeys', () => {
     // 4. Create Off-Budget Transfer (Main Bank -> Emergency Vault) requiring expense category
     {
       const entry = await openEntrySurface(page, isMobile);
+      if (isMobile) {
+        await dismissMobileAmountKeypadIfOpen(page);
+      }
       await entry.getByRole('tab', { name: 'Transfer', exact: true }).click();
       await setEntryAmount(page, entry, isMobile, '500000');
+      if (isMobile) {
+        // Mobile auto-advances Transfer Amount -> Transfer Accounts picker
+        const transferAccountsDialog = page.getByRole('dialog', { name: 'Transfer Accounts' });
+        await expect(transferAccountsDialog).toBeVisible();
+        await transferAccountsDialog.getByRole('button', { name: 'Done', exact: true }).click();
+        await expect(transferAccountsDialog).toBeHidden();
+      }
       await expect(entry.getByRole('button', { name: /From\s+Main Bank/i })).toBeVisible();
       await expect(entry.getByRole('button', { name: /To\s+Emergency Vault/i })).toBeVisible();
       await entry.getByRole('button', { name: /Expense Category/i }).click();
