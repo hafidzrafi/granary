@@ -1,6 +1,5 @@
 import {
   apiErrorSchema,
-  type Account,
   type AccountGroup,
   type AccountGroupKind,
   type AppSettings,
@@ -102,10 +101,21 @@ async function send(
       headers: init.headers,
       body: init.body ?? null,
       signal: init.signal ?? null,
+      redirect: 'manual',
     });
   } catch (error: unknown) {
     if (isAbortError(error)) throw error;
     throw new ApiError('NETWORK_ERROR', 'Cannot reach the Granary server', 0);
+  }
+  if (
+    response.type === 'opaqueredirect' ||
+    response.status === 401 ||
+    response.status === 302
+  ) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('granary:session-expired'));
+    }
+    throw new ApiError('SESSION_EXPIRED', 'Session expired. Reload to sign in again.', 401);
   }
   if (!response.ok) {
     throw await toApiError(response);
@@ -153,6 +163,7 @@ export interface AccountWithBalance {
   readonly name: string;
   readonly currency: string;
   readonly initialBalance: number;
+  readonly initialBalanceDate: string | null;
   readonly balance: number;
   readonly isOnBudget: boolean;
   readonly isHidden: boolean;
@@ -652,14 +663,16 @@ export const api = {
     list: (query?: AccountListQuery, opts?: RequestOptions) =>
       request<AccountsListResult>('GET', '/accounts', { query, ...opts }),
     groups: (opts?: RequestOptions) => request<AccountGroup[]>('GET', '/accounts/groups', opts),
+    reorderGroups: (orderedIds: readonly string[], opts?: RequestOptions) =>
+      request<{ ok: boolean }>('PATCH', '/accounts/groups/reorder', { body: { orderedIds }, ...opts }),
     totalStats: (query?: AccountTotalStatsQuery, opts?: RequestOptions) =>
       request<AccountTotalStatsPoint[]>('GET', '/accounts/stats', { query, ...opts }),
     get: (id: string, opts?: RequestOptions) =>
       request<AccountWithBalance>('GET', `/accounts/${encodeURIComponent(id)}`, opts),
     create: (input: CreateAccountRequest, opts?: RequestOptions) =>
-      request<Account>('POST', '/accounts', { body: input, ...opts }),
+      request<AccountWithBalance>('POST', '/accounts', { body: input, ...opts }),
     update: (id: string, input: UpdateAccountRequest, opts?: RequestOptions) =>
-      request<Account>('PATCH', `/accounts/${encodeURIComponent(id)}`, { body: input, ...opts }),
+      request<AccountWithBalance>('PATCH', `/accounts/${encodeURIComponent(id)}`, { body: input, ...opts }),
     remove: (id: string, opts?: RequestOptions) =>
       requestVoid('DELETE', `/accounts/${encodeURIComponent(id)}`, opts),
     reorder: (orderedIds: readonly string[], opts?: RequestOptions) =>

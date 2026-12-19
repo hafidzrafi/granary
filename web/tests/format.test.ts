@@ -4,6 +4,7 @@ import {
   RIBBON_PALETTE_SIZE,
   deltaTone,
   formatAgeOfMoney,
+  formatCompactRupiah,
   formatDateTime,
   formatDayLabel,
   formatDelta,
@@ -31,6 +32,37 @@ describe('formatRupiah', () => {
   it('rejects non-integer and unsafe amounts', () => {
     expect(() => formatRupiah(10.5)).toThrow();
     expect(() => formatRupiah(Number.MAX_SAFE_INTEGER + 2)).toThrow();
+  });
+});
+
+describe('formatCompactRupiah', () => {
+  it('handles zero, non-finite, and sub-thousand amounts', () => {
+    expect(formatCompactRupiah(0)).toBe('0');
+    expect(formatCompactRupiah(-0)).toBe('0');
+    expect(formatCompactRupiah(Number.NaN)).toBe('0');
+    expect(formatCompactRupiah(Number.POSITIVE_INFINITY)).toBe('0');
+    expect(formatCompactRupiah(500)).toBe('500');
+    expect(formatCompactRupiah(999)).toBe('999');
+    expect(formatCompactRupiah(-450)).toBe('-450');
+  });
+
+  it('formats thousands, millions, and billions concisely with clean threshold transitions', () => {
+    expect(formatCompactRupiah(1_000)).toBe('1k');
+    expect(formatCompactRupiah(15_000)).toBe('15k');
+    expect(formatCompactRupiah(744_000)).toBe('744k');
+    expect(formatCompactRupiah(-744_000)).toBe('-744k');
+    expect(formatCompactRupiah(999_400)).toBe('999k');
+    expect(formatCompactRupiah(999_500)).toBe('1M');
+    expect(formatCompactRupiah(1_000_000)).toBe('1M');
+    expect(formatCompactRupiah(1_200_000)).toBe('1.2M');
+    expect(formatCompactRupiah(3_500_000)).toBe('3.5M');
+    expect(formatCompactRupiah(-3_500_000)).toBe('-3.5M');
+    expect(formatCompactRupiah(9_960_000)).toBe('10M');
+    expect(formatCompactRupiah(12_000_000)).toBe('12M');
+    expect(formatCompactRupiah(999_500_000)).toBe('1B');
+    expect(formatCompactRupiah(1_200_000_000)).toBe('1.2B');
+    expect(formatCompactRupiah(-2_500_000_000)).toBe('-2.5B');
+    expect(formatCompactRupiah(12_000_000_000)).toBe('12B');
   });
 });
 

@@ -41,6 +41,7 @@ function ActiveWorkspace({ activeTab }: { activeTab: Exclude<TabId, 'trans'> }) 
         onClose={closeEntry}
         title={request?.mode === 'edit' ? 'Edit Entry' : 'New Entry'}
         placement="side"
+        mobilePresentation="fullscreen"
       >
         {request !== null ? <EntryPanel variant="sheet" /> : null}
       </ModalSheet>

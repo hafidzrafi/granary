@@ -18,6 +18,35 @@ export function formatRupiah(amount: number, options: RupiahFormatOptions = {}):
 }
 
 /**
+ * Formats Rupiah concisely for dense chart axes and calendar cells (`0`, `500`, `15k`, `744k`, `1.2M`, `12M`, `1.2B`).
+ */
+export function formatCompactRupiah(amount: number): string {
+  if (!Number.isFinite(amount)) return '0';
+  const roundedAbs = Math.round(Math.abs(amount));
+  if (roundedAbs === 0) return '0';
+
+  const sign = amount < 0 ? '-' : '';
+  if (roundedAbs >= 999_500_000) {
+    const scaled = roundedAbs / 1_000_000_000;
+    if (scaled >= 10) return `${sign}${String(Math.round(scaled))}B`;
+    const oneDecimal = Math.round(scaled * 10) / 10;
+    if (oneDecimal >= 10) return `${sign}${String(Math.round(oneDecimal))}B`;
+    return `${sign}${Number.isInteger(oneDecimal) ? String(oneDecimal) : oneDecimal.toFixed(1)}B`;
+  }
+  if (roundedAbs >= 999_500) {
+    const scaled = roundedAbs / 1_000_000;
+    if (scaled >= 10) return `${sign}${String(Math.round(scaled))}M`;
+    const oneDecimal = Math.round(scaled * 10) / 10;
+    if (oneDecimal >= 10) return `${sign}${String(Math.round(oneDecimal))}M`;
+    return `${sign}${Number.isInteger(oneDecimal) ? String(oneDecimal) : oneDecimal.toFixed(1)}M`;
+  }
+  if (roundedAbs >= 1_000) {
+    return `${sign}${String(Math.round(roundedAbs / 1_000))}k`;
+  }
+  return `${sign}${String(roundedAbs)}`;
+}
+
+/**
  * Formats a signed change: `+Rp 1.500.000`, `-Rp 285.000`, and `Rp 0` for zero.
  */
 export function formatDelta(amount: number, options: Omit<RupiahFormatOptions, 'showSign'> = {}): string {

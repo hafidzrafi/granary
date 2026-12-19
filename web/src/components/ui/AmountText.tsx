@@ -3,7 +3,7 @@ import { cx } from '../../lib/cx';
 import { deltaTone, formatDelta, formatRupiah } from '../../lib/format';
 
 export type AmountTone = 'auto' | 'income' | 'expense' | 'available' | 'warning' | 'transfer' | 'neutral' | 'muted';
-export type AmountSize = 'row' | 'kpi' | 'display';
+export type AmountSize = 'row' | 'kpi' | 'kpi-compact' | 'display';
 
 const TONE_CLASS: Record<Exclude<AmountTone, 'auto'>, string> = {
   income: 'text-income',
@@ -17,7 +17,8 @@ const TONE_CLASS: Record<Exclude<AmountTone, 'auto'>, string> = {
 
 const SIZE_CLASS: Record<AmountSize, string> = {
   row: 'text-[13px] font-medium',
-  kpi: 'text-base font-semibold',
+  kpi: 'text-[14px] font-semibold sm:text-base',
+  'kpi-compact': 'text-[12px] font-semibold tracking-[-0.04em] sm:text-sm sm:tracking-normal md:text-base',
   display: 'text-[22px] font-semibold',
 };
 

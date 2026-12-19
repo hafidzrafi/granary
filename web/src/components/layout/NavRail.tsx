@@ -4,6 +4,7 @@ import { jakartaMonth } from '@granary/shared';
 import { api, errorMessage, isAbortError, type BudgetMonthResult } from '../../lib/api';
 import { cx } from '../../lib/cx';
 import { formatAgeOfMoney } from '../../lib/format';
+import { useIsDesktop } from '../../lib/useIsDesktop';
 import { AmountText } from '../ui/AmountText';
 import type { RibbonTone } from '../ui/RibbonBadge';
 import { EntryContext } from './AppShell';
@@ -155,6 +156,7 @@ export interface NavRailProps {
 }
 
 export function NavRail({ activeTab, onNavigate }: NavRailProps) {
+  const isDesktop = useIsDesktop();
   return (
     <aside className="hidden h-full min-h-0 flex-col gap-3.5 border-r-2 border-line bg-rail px-3.5 py-[18px] md:flex">
       <div className="flex items-center justify-between px-1.5 py-1">
@@ -193,7 +195,7 @@ export function NavRail({ activeTab, onNavigate }: NavRailProps) {
       </nav>
       <div className="mt-auto flex flex-col gap-3">
         <ThemeSwitch className="self-start" />
-        <LiveCard />
+        {isDesktop ? <LiveCard /> : null}
       </div>
     </aside>
   );

@@ -23,19 +23,51 @@ export interface StatCardProps extends Omit<ComponentProps<'div'>, 'children'> {
   amount?: number;
   tone?: AmountTone;
   signed?: boolean;
+  /** Tighter padding and responsive KPI typography for dense 3-column mobile strips. */
+  compact?: boolean;
   children?: ReactNode;
 }
 
-export function StatCard({ label, amount, tone = 'neutral', signed = false, children, className, ref, ...rest }: StatCardProps) {
+export function StatCard({
+  label,
+  amount,
+  tone = 'neutral',
+  signed = false,
+  compact = false,
+  children,
+  className,
+  ref,
+  ...rest
+}: StatCardProps) {
   return (
     <div
       ref={ref}
-      className={cx('rounded-card border-2 border-line bg-surface px-3.5 py-2.5', className)}
+      className={cx(
+        'min-w-0 overflow-hidden rounded-card border-2 border-line bg-surface',
+        compact ? 'px-2.5 py-2 sm:px-3 sm:py-2.5' : 'px-3.5 py-2.5',
+        className,
+      )}
       {...rest}
     >
-      <div className="text-[11px] font-bold text-ink-muted">{label}</div>
-      <div className="mt-1">
-        {children ?? (amount === undefined ? null : <AmountText amount={amount} tone={tone} signed={signed} size="kpi" />)}
+      <div
+        className={cx(
+          'truncate font-bold text-ink-muted',
+          compact ? 'text-[10px] sm:text-[11px]' : 'text-[11px]',
+        )}
+      >
+        {label}
+      </div>
+      <div className="mt-1 min-w-0">
+        {children ??
+          (amount === undefined ? null : (
+            <AmountText
+              amount={amount}
+              tone={tone}
+              signed={signed}
+              size={compact ? 'kpi-compact' : 'kpi'}
+              className="block max-w-full truncate"
+            />
+          ))}
       </div>
     </div>
   );
