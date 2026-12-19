@@ -34,19 +34,21 @@ function insertAccount(
     groupId?: string;
     name: string;
     initialBalance?: number;
+    initialBalanceDate?: string | null;
     isOnBudget?: boolean;
   },
 ): string {
   const id = randomUUID();
   const now = '2026-08-01T00:00:00.000Z';
   db.prepare(
-    `INSERT INTO accounts (id, group_id, name, currency, initial_balance, is_on_budget, is_hidden, sort_order, note, created_at, updated_at)
-     VALUES (?, ?, ?, 'IDR', ?, ?, 0, 1, '', ?, ?)`,
+    `INSERT INTO accounts (id, group_id, name, currency, initial_balance, initial_balance_date, is_on_budget, is_hidden, sort_order, note, created_at, updated_at)
+     VALUES (?, ?, ?, 'IDR', ?, ?, ?, 0, 1, '', ?, ?)`,
   ).run(
     id,
     opts.groupId ?? GROUP_BANK,
     opts.name,
     opts.initialBalance ?? 0,
+    opts.initialBalanceDate ?? null,
     (opts.isOnBudget ?? true) ? 1 : 0,
     now,
     now,
@@ -306,6 +308,29 @@ describe('MetricsService (Age of Money, Daily Allowance, Financial Runway)', () 
       expect(currentPace.burnRate).toBe(3_100_000);
       expect(currentPace.runwayMonths).toBe(2.9);
       expect(currentPace.runwayDays).toBe(Math.floor((9_000_000 / 3_100_000) * 30));
+    } finally {
+      db.close();
+    }
+  });
+
+  it('excludes account initial_balance before initial_balance_date in Financial Runway liquidCash', () => {
+    const db = setupDb();
+    try {
+      insertAccount(db, {
+        name: 'Future Dec Bank',
+        initialBalance: 6_000_000,
+        initialBalanceDate: '2026-12-01',
+        isOnBudget: true,
+      });
+      upsertBudgetTarget(db, CAT_FOOD, { monthKey: 'DEFAULT', targetAmount: 2_000_000 });
+
+      const novRunway = computeFinancialRunway(db, 'assigned_burn', '2026-11');
+      expect(novRunway.liquidCash).toBe(0);
+      expect(novRunway.runwayMonths).toBe(0);
+
+      const decRunway = computeFinancialRunway(db, 'assigned_burn', '2026-12');
+      expect(decRunway.liquidCash).toBe(6_000_000);
+      expect(decRunway.runwayMonths).toBe(3);
     } finally {
       db.close();
     }

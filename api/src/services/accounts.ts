@@ -14,6 +14,7 @@ import {
   jakartaMonth,
   jakartaNowIso,
   monthBounds,
+  reorderAccountGroupsSchema,
   reorderAccountsSchema,
   updateAccountSchema,
 } from '@granary/shared';
@@ -45,6 +46,7 @@ export interface AccountWithBalance {
   readonly name: string;
   readonly currency: string;
   readonly initialBalance: number;
+  readonly initialBalanceDate: string | null;
   readonly balance: number;
   readonly isOnBudget: boolean;
   readonly isHidden: boolean;
@@ -138,6 +140,7 @@ interface AccountJoinedRow {
   name: string;
   currency: string;
   initial_balance: number;
+  initial_balance_date: string | null;
   is_on_budget: number;
   is_hidden: number;
   sort_order: number;
@@ -188,6 +191,17 @@ function defaultOnBudgetForGroup(groupName: string, kind: AccountGroupKind): boo
   return kind === 'asset';
 }
 
+function effectiveInitialBalance(
+  initialBalance: number,
+  initialBalanceDate: string | null,
+  asOfDate: string,
+): number {
+  if (initialBalanceDate !== null && initialBalanceDate > asOfDate) {
+    return 0;
+  }
+  return initialBalance;
+}
+
 export class AccountsService {
   private readonly db: Database;
 
@@ -218,7 +232,7 @@ export class AccountsService {
     const accountRows = this.db
       .prepare(
         `SELECT a.id, a.group_id, g.name AS group_name, g.kind AS group_kind,
-                a.name, a.currency, a.initial_balance, a.is_on_budget, a.is_hidden,
+                a.name, a.currency, a.initial_balance, a.initial_balance_date, a.is_on_budget, a.is_hidden,
                 a.sort_order, a.note, a.created_at, a.updated_at
          FROM accounts a
          JOIN account_groups g ON g.id = a.group_id
@@ -232,7 +246,12 @@ export class AccountsService {
 
     const allWithBalances: AccountWithBalance[] = accountRows.map((row) => {
       const flowDelta = balancesByAccount.get(row.id) ?? 0;
-      const balance = assertSafeRupiah(row.initial_balance + flowDelta);
+      const openingBalance = effectiveInitialBalance(
+        row.initial_balance,
+        row.initial_balance_date,
+        asOfDate,
+      );
+      const balance = assertSafeRupiah(openingBalance + flowDelta);
       if (row.group_kind === 'asset') {
         assets = assertSafeRupiah(assets + balance);
       } else {
@@ -246,6 +265,7 @@ export class AccountsService {
         name: row.name,
         currency: row.currency,
         initialBalance: row.initial_balance,
+        initialBalanceDate: row.initial_balance_date,
         balance,
         isOnBudget: row.is_on_budget === 1,
         isHidden: row.is_hidden === 1,
@@ -301,7 +321,7 @@ export class AccountsService {
     const row = this.db
       .prepare(
         `SELECT a.id, a.group_id, g.name AS group_name, g.kind AS group_kind,
-                a.name, a.currency, a.initial_balance, a.is_on_budget, a.is_hidden,
+                a.name, a.currency, a.initial_balance, a.initial_balance_date, a.is_on_budget, a.is_hidden,
                 a.sort_order, a.note, a.created_at, a.updated_at
          FROM accounts a
          JOIN account_groups g ON g.id = a.group_id
@@ -313,7 +333,13 @@ export class AccountsService {
       throw new DomainError('ACCOUNT_NOT_FOUND', `Account not found: ${id}`, 404);
     }
 
-    const balance = this.computeSingleBalance(row.id, row.initial_balance, asOfDate ?? '9999-12-31');
+    const resolvedAsOf = asOfDate ?? '9999-12-31';
+    const openingBalance = effectiveInitialBalance(
+      row.initial_balance,
+      row.initial_balance_date,
+      resolvedAsOf,
+    );
+    const balance = this.computeSingleBalance(row.id, openingBalance, resolvedAsOf);
     return {
       id: row.id,
       groupId: row.group_id,
@@ -322,6 +348,7 @@ export class AccountsService {
       name: row.name,
       currency: row.currency,
       initialBalance: row.initial_balance,
+      initialBalanceDate: row.initial_balance_date,
       balance,
       isOnBudget: row.is_on_budget === 1,
       isHidden: row.is_hidden === 1,
@@ -356,15 +383,17 @@ export class AccountsService {
       .get() as unknown as { max_order: number };
     const sortOrder = maxRow.max_order + 1;
     const isOnBudget = input.isOnBudget ?? defaultOnBudgetForGroup(group.name, group.kind);
+    const initialBalanceDate =
+      input.initialBalanceDate === undefined ? jakartaDate() : input.initialBalanceDate;
     const id = randomUUID();
     const now = jakartaNowIso();
 
     this.db
       .prepare(
         `INSERT INTO accounts (
-          id, group_id, name, currency, initial_balance,
+          id, group_id, name, currency, initial_balance, initial_balance_date,
           is_on_budget, is_hidden, sort_order, note, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -372,6 +401,7 @@ export class AccountsService {
         input.name,
         input.currency,
         input.initialBalance,
+        initialBalanceDate,
         isOnBudget ? 1 : 0,
         input.isHidden ? 1 : 0,
         sortOrder,
@@ -410,12 +440,17 @@ export class AccountsService {
     }
 
     const now = jakartaNowIso();
+    const nextInitialBalanceDate =
+      input.initialBalanceDate !== undefined
+        ? input.initialBalanceDate
+        : existing.initialBalanceDate;
     this.db
       .prepare(
         `UPDATE accounts
          SET group_id = ?,
              name = ?,
              initial_balance = ?,
+             initial_balance_date = ?,
              is_on_budget = ?,
              is_hidden = ?,
              sort_order = ?,
@@ -427,6 +462,7 @@ export class AccountsService {
         input.groupId ?? existing.groupId,
         input.name ?? existing.name,
         input.initialBalance ?? existing.initialBalance,
+        nextInitialBalanceDate,
         (input.isOnBudget ?? existing.isOnBudget) ? 1 : 0,
         (input.isHidden ?? existing.isHidden) ? 1 : 0,
         input.sortOrder ?? existing.sortOrder,
@@ -506,6 +542,40 @@ export class AccountsService {
           throw new DomainError('ACCOUNT_NOT_FOUND', `Account not found: ${accountId}`, 404);
         }
         updateStmt.run(idx + 1, now, accountId);
+      }
+    });
+  }
+
+  reorderAccountGroups(rawInput: z.input<typeof reorderAccountGroupsSchema>): void {
+    const parsed = reorderAccountGroupsSchema.safeParse(rawInput);
+    if (!parsed.success) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        formatValidationError(parsed.error),
+        400,
+        parsed.error.issues,
+      );
+    }
+
+    const orderedIds = parsed.data.orderedIds;
+    withImmediateTx(this.db, (conn) => {
+      const checkStmt = conn.prepare('SELECT id FROM account_groups WHERE id = ?');
+      const updateStmt = conn.prepare('UPDATE account_groups SET sort_order = ? WHERE id = ?');
+
+      for (let idx = 0; idx < orderedIds.length; idx += 1) {
+        const groupId = orderedIds[idx];
+        if (groupId === undefined) {
+          continue;
+        }
+        const exists = checkStmt.get(groupId) as unknown as { id: string } | undefined;
+        if (exists === undefined) {
+          throw new DomainError(
+            'ACCOUNT_GROUP_NOT_FOUND',
+            `Account group not found: ${groupId}`,
+            404,
+          );
+        }
+        updateStmt.run(idx + 1, groupId);
       }
     });
   }
@@ -625,7 +695,7 @@ export class AccountsService {
 
       const closingBalance = this.computeSingleBalance(
         accountId,
-        account.initialBalance,
+        effectiveInitialBalance(account.initialBalance, account.initialBalanceDate, bounds.endDate),
         bounds.endDate,
       );
 
@@ -693,7 +763,7 @@ export class AccountsService {
         totalWithdrawal = assertSafeRupiah(totalWithdrawal + withdrawal);
         const balance = this.computeSingleBalance(
           accountId,
-          account.initialBalance,
+          effectiveInitialBalance(account.initialBalance, account.initialBalanceDate, bounds.endDate),
           bounds.endDate,
         );
         items.push({
@@ -712,7 +782,15 @@ export class AccountsService {
           deposit: totalDeposit,
           withdrawal: totalWithdrawal,
           total: assertSafeRupiah(totalDeposit - totalWithdrawal),
-          balance: this.computeSingleBalance(accountId, account.initialBalance, `${year}-12-31`),
+          balance: this.computeSingleBalance(
+            accountId,
+            effectiveInitialBalance(
+              account.initialBalance,
+              account.initialBalanceDate,
+              `${year}-12-31`,
+            ),
+            `${year}-12-31`,
+          ),
         },
         transactions: [],
         items,
@@ -746,9 +824,19 @@ export class AccountsService {
         accountId,
       ) as unknown as Array<{ period: string; deposit: number; withdrawal: number }>;
 
+    const yearsByPeriod = new Map<string, { period: string; deposit: number; withdrawal: number }>();
+    for (const row of annualRows) {
+      yearsByPeriod.set(row.period, row);
+    }
+    if (account.initialBalance !== 0 && account.initialBalanceDate !== null) {
+      const openingYear = account.initialBalanceDate.slice(0, 4);
+      if (!yearsByPeriod.has(openingYear)) {
+        yearsByPeriod.set(openingYear, { period: openingYear, deposit: 0, withdrawal: 0 });
+      }
+    }
     const years =
-      annualRows.length > 0
-        ? annualRows
+      yearsByPeriod.size > 0
+        ? Array.from(yearsByPeriod.values()).sort((a, b) => a.period.localeCompare(b.period))
         : [{ period: jakartaDate().slice(0, 4), deposit: 0, withdrawal: 0 }];
 
     let totalDeposit = 0;
@@ -758,7 +846,11 @@ export class AccountsService {
       totalWithdrawal = assertSafeRupiah(totalWithdrawal + row.withdrawal);
       const balance = this.computeSingleBalance(
         accountId,
-        account.initialBalance,
+        effectiveInitialBalance(
+          account.initialBalance,
+          account.initialBalanceDate,
+          `${row.period}-12-31`,
+        ),
         `${row.period}-12-31`,
       );
       return {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { jakartaDate } from '@granary/shared';
 import type { Database } from 'node:sqlite';
 import { openDatabase } from '../src/db/connection.js';
 import { migrateDatabase } from '../src/db/migrate.js';
@@ -108,11 +109,13 @@ describe('AccountsService', () => {
       groupId: groupByName('Bank'),
       name: 'BCA',
       initialBalance: 1_000_000,
+      initialBalanceDate: '2026-11-01',
     });
     const cash = accounts.createAccount({
       groupId: groupByName('Cash'),
       name: 'Cash',
       initialBalance: 0,
+      initialBalanceDate: '2026-11-01',
     });
 
     transactions.createTransaction({
@@ -183,5 +186,78 @@ describe('AccountsService', () => {
         balance: 4_497_500,
       },
     ]);
+  });
+
+  it('respects initialBalanceDate across listAccounts, getAccount, getTotalStats, and getAccountLedger', () => {
+    const defaulted = accounts.createAccount({
+      groupId: groupByName('Cash'),
+      name: 'Default Date Wallet',
+      initialBalance: 250_000,
+    });
+    expect(defaulted.initialBalanceDate).toBe(jakartaDate());
+
+    const bank = accounts.createAccount({
+      groupId: groupByName('Bank'),
+      name: 'Mandiri Dec',
+      initialBalance: 3_000_000,
+      initialBalanceDate: '2026-12-01',
+    });
+    expect(bank.initialBalanceDate).toBe('2026-12-01');
+
+    transactions.createTransaction({
+      type: 'expense',
+      txDate: '2026-12-10',
+      accountId: bank.id,
+      categoryId: '20000000-0000-4000-8000-000000000101',
+      amount: 500_000,
+      note: 'Groceries',
+    });
+
+    // Before opening date (2026-11-30): initial balance excluded
+    const novList = accounts.listAccounts({ asOfDate: '2026-11-30' });
+    expect(novList.accounts.find((a) => a.id === bank.id)?.balance).toBe(0);
+    expect(accounts.getAccount(bank.id, '2026-11-30').balance).toBe(0);
+
+    // On/after opening date (2026-12-01, 2026-12-31): initial balance included
+    expect(accounts.getAccount(bank.id, '2026-12-01').balance).toBe(3_000_000);
+    expect(accounts.getAccount(bank.id, '2026-12-31').balance).toBe(2_500_000);
+
+    // Total stats excludes opening cash in Nov and includes it in Dec
+    const stats = accounts.getTotalStats(2, '2026-12');
+    expect(stats[0]).toEqual({ month: '2026-11', balance: 0, deposit: 0, withdrawal: 0 });
+    expect(stats[1]).toEqual({
+      month: '2026-12',
+      balance: 2_750_000,
+      deposit: 0,
+      withdrawal: 500_000,
+    });
+
+    // Account ledger excludes initialBalance before opening date
+    const novDaily = accounts.getAccountLedger(bank.id, { view: 'daily', anchor: '2026-11' });
+    expect(novDaily.summary.balance).toBe(0);
+    const decDaily = accounts.getAccountLedger(bank.id, { view: 'daily', anchor: '2026-12' });
+    expect(decDaily.summary.balance).toBe(2_500_000);
+
+    const monthly2026 = accounts.getAccountLedger(bank.id, { view: 'monthly', anchor: '2026' });
+    expect(monthly2026.items[10]?.balance).toBe(0);
+    expect(monthly2026.items[11]?.balance).toBe(2_500_000);
+
+    // Updating initialBalanceDate to null includes opening balance at all historical dates
+    const cleared = accounts.updateAccount(bank.id, { initialBalanceDate: null });
+    expect(cleared.initialBalanceDate).toBeNull();
+    expect(accounts.getAccount(bank.id, '2026-11-30').balance).toBe(3_000_000);
+  });
+
+  it('reorders account groups atomically and rejects unknown group IDs', () => {
+    const initialOrder = accounts.listGroups().map((g) => g.id);
+    const reversed = [...initialOrder].reverse();
+
+    accounts.reorderAccountGroups({ orderedIds: reversed });
+    expect(accounts.listGroups().map((g) => g.id)).toEqual(reversed);
+    expect(accounts.listAccounts().groups.map((g) => g.group.id)).toEqual(reversed);
+
+    expect(() => {
+      accounts.reorderAccountGroups({ orderedIds: ['99999999-9999-4999-8999-999999999999'] });
+    }).toThrow(DomainError);
   });
 });

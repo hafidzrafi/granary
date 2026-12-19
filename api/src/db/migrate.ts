@@ -31,9 +31,30 @@ export function migrateDatabase(db: Database): void {
     }
 
     const sql = readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
-    withImmediateTx(db, (conn) => {
-      conn.exec(sql);
-      insertStmt.run(version, jakartaNowIso());
-    });
+    const fkBefore = (db.prepare('PRAGMA foreign_keys;').get() as { foreign_keys: number } | undefined)
+      ?.foreign_keys;
+
+    // SQLite requires PRAGMA foreign_keys = OFF outside a transaction when a migration rebuilds
+    // a table referenced by foreign keys; we verify PRAGMA foreign_key_check before committing.
+    if (fkBefore === 1) {
+      db.exec('PRAGMA foreign_keys = OFF;');
+    }
+
+    try {
+      withImmediateTx(db, (conn) => {
+        conn.exec(sql);
+        const fkViolations = conn.prepare('PRAGMA foreign_key_check;').all();
+        if (fkViolations.length > 0) {
+          throw new Error(
+            `Foreign key integrity check failed after migration ${version}: ${JSON.stringify(fkViolations)}`,
+          );
+        }
+        insertStmt.run(version, jakartaNowIso());
+      });
+    } finally {
+      if (fkBefore === 1) {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
+    }
   }
 }

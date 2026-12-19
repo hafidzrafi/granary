@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -31,6 +31,9 @@ describe('SQLite database foundation (node:sqlite Database)', () => {
     try {
       const journalRow = db.prepare('PRAGMA journal_mode;').get() as { journal_mode: string };
       expect(journalRow.journal_mode.toLowerCase()).toBe('wal');
+
+      const syncRow = db.prepare('PRAGMA synchronous;').get() as { synchronous: number };
+      expect(syncRow.synchronous).toBe(1);
 
       const fkRow = db.prepare('PRAGMA foreign_keys;').get() as { foreign_keys: number };
       expect(fkRow.foreign_keys).toBe(1);
@@ -165,6 +168,142 @@ describe('SQLite database foundation (node:sqlite Database)', () => {
         .prepare("SELECT name FROM tags WHERE id = 'tag-commit-test'")
         .get() as { name: string } | undefined;
       expect(row).toEqual({ name: 'commit-tag' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('applies migration 002 safely on a populated file-backed WAL 001 database, preserving schedules, FKs, and WIB/backdated initial_balance_date', () => {
+    const dbPath = makeTempDbPath();
+    const db = openDatabase(dbPath);
+    try {
+      const sql001 = readFileSync(
+        path.resolve(import.meta.dirname, '../src/db/migrations/001_initial.sql'),
+        'utf8',
+      );
+      db.exec(sql001);
+      db.prepare(
+        "INSERT INTO schema_migrations (version, applied_at) VALUES ('001_initial', '2026-12-01T00:00:00.000Z')",
+      ).run();
+      seedDefaults(db);
+
+      const accWibBoundaryId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const accBackdatedId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab';
+      const schedExpenseId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const schedTransferId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc';
+      const txSchedId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+      const txBackdatedId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccd';
+      const groupId = '10000000-0000-4000-8000-000000000002';
+      const catId = '20000000-0000-4000-8000-000000000101';
+
+      // Created 2026-11-30T18:00:00.000Z = 2026-12-01 01:00 Asia/Jakarta (WIB)
+      db.prepare(
+        `INSERT INTO accounts (id, group_id, name, currency, initial_balance, is_on_budget, is_hidden, sort_order, note, created_at, updated_at)
+         VALUES (?, ?, 'Live BCA', 'IDR', 5000000, 1, 0, 1, '', '2026-11-30T18:00:00.000Z', '2026-11-30T18:00:00.000Z')`,
+      ).run(accWibBoundaryId, groupId);
+
+      // Created 2026-12-05T08:00:00.000Z, but has an earlier backdated transaction on 2026-11-15
+      db.prepare(
+        `INSERT INTO accounts (id, group_id, name, currency, initial_balance, is_on_budget, is_hidden, sort_order, note, created_at, updated_at)
+         VALUES (?, ?, 'Live Cash', 'IDR', 1000000, 1, 0, 2, '', '2026-12-05T08:00:00.000Z', '2026-12-05T08:00:00.000Z')`,
+      ).run(accBackdatedId, groupId);
+
+      db.prepare(
+        `INSERT INTO schedules (id, type, cadence, next_run_date, end_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, is_active, created_at, updated_at)
+         VALUES (?, 'expense', 'every_month', '2026-12-15', NULL, ?, NULL, ?, 150000, 0, 'Internet', '', 1, '2026-12-01T08:30:00.000Z', '2026-12-01T08:30:00.000Z')`,
+      ).run(schedExpenseId, accWibBoundaryId, catId);
+
+      db.prepare(
+        `INSERT INTO schedules (id, type, cadence, next_run_date, end_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, is_active, created_at, updated_at)
+         VALUES (?, 'transfer', 'every_2_weeks', '2026-12-20', '2027-06-20', ?, ?, NULL, 500000, 2500, 'Top-up Cash', 'Biweekly allowance', 0, '2026-12-01T08:30:00.000Z', '2026-12-01T08:30:00.000Z')`,
+      ).run(schedTransferId, accWibBoundaryId, accBackdatedId);
+
+      db.prepare(
+        `INSERT INTO transactions (id, parent_tx_id, is_split_parent, type, occurred_at, tx_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, schedule_id, created_at, updated_at)
+         VALUES (?, NULL, 0, 'expense', '2026-12-15T00:00:00.000Z', '2026-12-15', ?, NULL, ?, 150000, 0, 'Internet', '', ?, '2026-12-15T00:00:00.000Z', '2026-12-15T00:00:00.000Z')`,
+      ).run(txSchedId, accWibBoundaryId, catId, schedExpenseId);
+
+      db.prepare(
+        `INSERT INTO transactions (id, parent_tx_id, is_split_parent, type, occurred_at, tx_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, schedule_id, created_at, updated_at)
+         VALUES (?, NULL, 0, 'expense', '2026-11-15T04:00:00.000Z', '2026-11-15', ?, NULL, ?, 50000, 0, 'Backdated lunch', '', NULL, '2026-12-05T08:10:00.000Z', '2026-12-05T08:10:00.000Z')`,
+      ).run(txBackdatedId, accBackdatedId, catId);
+
+      // Run pending 002 migration
+      migrateDatabase(db);
+
+      // Verify idempotency when migrateDatabase runs a second time
+      migrateDatabase(db);
+
+      const wibAccRow = db
+        .prepare('SELECT initial_balance_date FROM accounts WHERE id = ?')
+        .get(accWibBoundaryId) as { initial_balance_date: string | null };
+      expect(wibAccRow.initial_balance_date).toBe('2026-12-01');
+
+      const backdatedAccRow = db
+        .prepare('SELECT initial_balance_date FROM accounts WHERE id = ?')
+        .get(accBackdatedId) as { initial_balance_date: string | null };
+      expect(backdatedAccRow.initial_balance_date).toBe('2026-11-15');
+
+      const expenseSchedRow = db
+        .prepare('SELECT id, cadence, amount FROM schedules WHERE id = ?')
+        .get(schedExpenseId) as { id: string; cadence: string; amount: number } | undefined;
+      expect(expenseSchedRow).toEqual({ id: schedExpenseId, cadence: 'every_month', amount: 150000 });
+
+      const transferSchedRow = db
+        .prepare(
+          'SELECT id, type, cadence, end_date, to_account_id, fee_amount, is_active FROM schedules WHERE id = ?',
+        )
+        .get(schedTransferId) as
+        | {
+            id: string;
+            type: string;
+            cadence: string;
+            end_date: string | null;
+            to_account_id: string | null;
+            fee_amount: number;
+            is_active: number;
+          }
+        | undefined;
+      expect(transferSchedRow).toEqual({
+        id: schedTransferId,
+        type: 'transfer',
+        cadence: 'every_2_weeks',
+        end_date: '2027-06-20',
+        to_account_id: accBackdatedId,
+        fee_amount: 2500,
+        is_active: 0,
+      });
+
+      const txRow = db
+        .prepare('SELECT schedule_id FROM transactions WHERE id = ?')
+        .get(txSchedId) as { schedule_id: string | null };
+      expect(txRow.schedule_id).toBe(schedExpenseId);
+
+      // New twice_a_month cadence is accepted by the rebuilt CHECK constraint
+      const twiceId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+      db.prepare(
+        `INSERT INTO schedules (id, type, cadence, next_run_date, end_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, is_active, created_at, updated_at)
+         VALUES (?, 'income', 'twice_a_month', '2026-12-16', NULL, ?, NULL, ?, 2500000, 0, 'Payroll', '', 1, '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z')`,
+      ).run(twiceId, accWibBoundaryId, '20000000-0000-4000-8000-000000000001');
+
+      // Invalid cadence is rejected by the rebuilt CHECK constraint
+      expect(() =>
+        db
+          .prepare(
+            `INSERT INTO schedules (id, type, cadence, next_run_date, end_date, account_id, to_account_id, category_id, amount, fee_amount, note, description, is_active, created_at, updated_at)
+             VALUES ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', 'expense', 'installment_12m', '2026-12-20', NULL, ?, NULL, ?, 100000, 0, 'Invalid', '', 1, '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z')`,
+          )
+          .run(accWibBoundaryId, catId),
+      ).toThrow(/CHECK constraint failed/i);
+
+      const fkCheck = db.prepare('PRAGMA foreign_key_check;').all();
+      expect(fkCheck).toEqual([]);
+
+      const fkOn = db.prepare('PRAGMA foreign_keys;').get() as { foreign_keys: number };
+      expect(fkOn.foreign_keys).toBe(1);
+
+      const integrity = db.prepare('PRAGMA integrity_check;').get() as { integrity_check: string };
+      expect(integrity.integrity_check).toBe('ok');
     } finally {
       db.close();
     }

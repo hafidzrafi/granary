@@ -44,7 +44,7 @@ export function createBudgetRouter(db: Database): Router {
   router.get('/:month', (req: TypedReq, res) => {
     const month = req.params['month'] ?? '';
     const summary = budgetService.getBudgetSummary(month);
-    const ageOfMoney = metricsService.computeAgeOfMoney();
+    const ageOfMoney = metricsService.computeAgeOfMoney(monthBounds(summary.month).endDate);
     const nowMonth = jakartaMonth();
     const remainingDays =
       month === nowMonth

@@ -40,19 +40,21 @@ function insertAccount(
     groupId?: string;
     name: string;
     initialBalance?: number;
+    initialBalanceDate?: string | null;
     isOnBudget?: boolean;
   },
 ): string {
   const id = opts.id ?? randomUUID();
   const now = '2026-10-01T00:00:00.000Z';
   db.prepare(
-    `INSERT INTO accounts (id, group_id, name, currency, initial_balance, is_on_budget, is_hidden, sort_order, note, created_at, updated_at)
-     VALUES (?, ?, ?, 'IDR', ?, ?, 0, 1, '', ?, ?)`,
+    `INSERT INTO accounts (id, group_id, name, currency, initial_balance, initial_balance_date, is_on_budget, is_hidden, sort_order, note, created_at, updated_at)
+     VALUES (?, ?, ?, 'IDR', ?, ?, ?, 0, 1, '', ?, ?)`,
   ).run(
     id,
     opts.groupId ?? GROUP_BANK,
     opts.name,
     opts.initialBalance ?? 0,
+    opts.initialBalanceDate ?? null,
     (opts.isOnBudget ?? true) ? 1 : 0,
     now,
     now,
@@ -490,6 +492,36 @@ describe('BudgetService (YNAB zero-based engine & targets)', () => {
       expect(disabled.readyToAssign + posAvail - disabled.totalOverspending).toBe(
         disabled.onBudgetCash,
       );
+    } finally {
+      db.close();
+    }
+  });
+
+  it('excludes on-budget account initial_balance before initial_balance_date in onBudgetCash and readyToAssign', () => {
+    const db = setupDb();
+    try {
+      insertAccount(db, {
+        name: 'Future Dec Account',
+        groupId: GROUP_BANK,
+        initialBalance: 4_000_000,
+        initialBalanceDate: '2026-12-01',
+        isOnBudget: true,
+      });
+      insertAccount(db, {
+        name: 'Legacy Account',
+        groupId: GROUP_BANK,
+        initialBalance: 1_000_000,
+        initialBalanceDate: null,
+        isOnBudget: true,
+      });
+
+      const nov = computeBudgetSummary(db, '2026-11');
+      expect(nov.onBudgetCash).toBe(1_000_000);
+      expect(nov.readyToAssign).toBe(1_000_000);
+
+      const dec = computeBudgetSummary(db, '2026-12');
+      expect(dec.onBudgetCash).toBe(5_000_000);
+      expect(dec.readyToAssign).toBe(5_000_000);
     } finally {
       db.close();
     }

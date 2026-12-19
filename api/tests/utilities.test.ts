@@ -234,6 +234,13 @@ describe('BookmarksService & NotesService', () => {
       const updated = bookmarks.update(b1.id, { amount: 30_000, note: 'Iced latte' });
       expect(updated.amount).toBe(30_000);
       expect(updated.note).toBe('Iced latte');
+      expect(updated.name).toBe('Morning Coffee');
+
+      const renamedOnly = bookmarks.update(b1.id, { name: 'Afternoon Coffee' });
+      expect(renamedOnly.name).toBe('Afternoon Coffee');
+      expect(renamedOnly.amount).toBe(30_000);
+      expect(renamedOnly.note).toBe('Iced latte');
+      expect(renamedOnly.feeAmount).toBe(0);
 
       const reordered = bookmarks.reorder([b2.id, b1.id]);
       expect(reordered.map((b) => b.id)).toEqual([b2.id, b1.id]);
@@ -294,6 +301,14 @@ describe('BookmarksService & NotesService', () => {
       const updated = notes.update(n1.id, { isPinned: true, body: 'Updated body' });
       expect(updated.isPinned).toBe(true);
       expect(updated.body).toBe('Updated body');
+      expect(updated.title).toBe('Rent reminder');
+      expect(updated.color).toBe('amber');
+
+      const unpinned = notes.update(n1.id, { isPinned: false });
+      expect(unpinned.isPinned).toBe(false);
+      expect(unpinned.title).toBe('Rent reminder');
+      expect(unpinned.body).toBe('Updated body');
+      expect(unpinned.color).toBe('amber');
 
       notes.delete(n1.id);
       expect(() => notes.getById(n1.id)).toThrow(DomainError);
@@ -304,7 +319,7 @@ describe('BookmarksService & NotesService', () => {
 });
 
 describe('SchedulesService & idempotent runDueSchedules', () => {
-  it('validates all 13 Realbyte cadences (rejecting installment cycles) and enforces transfer-expense rules', () => {
+  it('validates all 14 supported cadences (rejecting installment cycles) and enforces transfer-expense rules', () => {
     const { db, cleanup } = createTestDb();
     try {
       const schedules = new SchedulesService(db);
@@ -332,7 +347,7 @@ describe('SchedulesService & idempotent runDueSchedules', () => {
         expect(created.cadence).toBe(cadence);
       }
 
-      expect(schedules.list()).toHaveLength(13);
+      expect(schedules.list()).toHaveLength(14);
 
       expect(() =>
         schedules.create({
@@ -448,6 +463,46 @@ describe('SchedulesService & idempotent runDueSchedules', () => {
         }
       ).cnt;
       expect(countAfterRepeat).toBe(3);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('creates and runs twice_a_month schedules on the 1st and 16th across year boundaries idempotently', () => {
+    const { db, cleanup } = createTestDb();
+    try {
+      const schedules = new SchedulesService(db);
+      const bankId = insertAccount(db, { name: 'Bank', groupId: groupByName('Bank').id });
+      const salaryId = categoryByName('Salary').id;
+
+      const payroll = schedules.create({
+        type: 'income',
+        cadence: 'twice_a_month',
+        nextRunDate: '2026-12-01',
+        accountId: bankId,
+        categoryId: salaryId,
+        amount: 3_000_000,
+        feeAmount: 0,
+        note: 'Semi-monthly payroll',
+        description: '',
+        isActive: true,
+      });
+
+      const run = runDueSchedules(db, '2027-01-20');
+      expect(run.generatedCount).toBe(4);
+
+      const txs = db
+        .prepare('SELECT tx_date, amount FROM transactions WHERE schedule_id = ? ORDER BY tx_date')
+        .all(payroll.id) as Array<{ tx_date: string; amount: number }>;
+      expect(txs).toEqual([
+        { tx_date: '2026-12-01', amount: 3_000_000 },
+        { tx_date: '2026-12-16', amount: 3_000_000 },
+        { tx_date: '2027-01-01', amount: 3_000_000 },
+        { tx_date: '2027-01-16', amount: 3_000_000 },
+      ]);
+
+      expect(schedules.getById(payroll.id).nextRunDate).toBe('2027-02-01');
+      expect(runDueSchedules(db, '2027-01-20').generatedCount).toBe(0);
     } finally {
       cleanup();
     }

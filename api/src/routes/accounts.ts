@@ -1,6 +1,7 @@
 import type { Database } from 'node:sqlite';
 import {
   createAccountSchema,
+  reorderAccountGroupsSchema,
   reorderAccountsSchema,
   updateAccountSchema,
 } from '@granary/shared';
@@ -29,6 +30,12 @@ export function createAccountsRouter(db: Database): Router {
     res.json(service.listGroups());
   });
 
+  router.patch('/groups/reorder', (req: TypedReq, res) => {
+    const input = parseWithSchema(reorderAccountGroupsSchema, req.body);
+    service.reorderAccountGroups(input);
+    res.json({ ok: true });
+  });
+
   router.get('/stats', (req: TypedReq, res) => {
     const query = parseWithSchema(totalStatsQuerySchema, req.query);
     res.json(service.getTotalStats(query.months, query.asOfMonth));
@@ -54,7 +61,9 @@ export function createAccountsRouter(db: Database): Router {
 
   router.get('/:id', (req: TypedReq, res) => {
     const id = req.params['id'] ?? '';
-    res.json(service.getAccount(id));
+    const asOfDate =
+      typeof req.query['asOfDate'] === 'string' ? req.query['asOfDate'] : undefined;
+    res.json(service.getAccount(id, asOfDate));
   });
 
   router.patch('/:id', (req: TypedReq, res) => {

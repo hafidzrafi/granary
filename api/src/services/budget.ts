@@ -218,13 +218,15 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
   const transferExpenseEnabled = isTransferExpenseEnabled(db);
 
   const onBudgetRows = db
-    .prepare('SELECT id, initial_balance FROM accounts WHERE is_on_budget = 1')
-    .all() as Array<{ id: string; initial_balance: number }>;
+    .prepare('SELECT id, initial_balance, initial_balance_date FROM accounts WHERE is_on_budget = 1')
+    .all() as Array<{ id: string; initial_balance: number; initial_balance_date: string | null }>;
   const onBudgetAccountIds = new Set<string>();
   let initialOnBudgetCash = 0;
   for (const row of onBudgetRows) {
     onBudgetAccountIds.add(row.id);
-    initialOnBudgetCash = assertSafeRupiah(initialOnBudgetCash + row.initial_balance);
+    if (row.initial_balance_date === null || row.initial_balance_date <= endDate) {
+      initialOnBudgetCash = assertSafeRupiah(initialOnBudgetCash + row.initial_balance);
+    }
   }
 
   const allCategories = db

@@ -30,7 +30,7 @@ export const MAX_EXCEL_BYTES = 10 * 1024 * 1024;
 export const MAX_IMPORT_ROWS = 10_000;
 const EXCEL_PARSE_TIMEOUT_MS = 15_000;
 const EXCEL_WORKER_MAX_OLD_GEN_MB = 256;
-const FORMULA_INJECTION_RE = /^[\t\r ]*[=+\-@]/;
+const FORMULA_INJECTION_RE = /^[\t\r\n ]*[=+\-@]/;
 
 export interface ExcelExportOptions {
   readonly from?: string;

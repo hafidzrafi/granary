@@ -254,7 +254,7 @@ export function runDueSchedules(
 }
 
 /**
- * Manages recurring transaction schedules across the 13 supported Granary cadences.
+ * Manages recurring transaction schedules across the 14 supported Granary cadences.
  */
 export class SchedulesService {
   private readonly db: Database;

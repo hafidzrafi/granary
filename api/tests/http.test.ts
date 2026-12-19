@@ -636,4 +636,133 @@ describe('HTTP REST API (/api/v1)', () => {
     });
     expect(spoofedRes.status).toBe(403);
   });
+
+  it('v0.1.0 stabilization regressions: partial note/bookmark PATCH, twice_a_month schedule, initialBalanceDate, and account group reorder', async () => {
+    // 1. Account with explicit initialBalanceDate + group reorder
+    const bankRes = await apiJson('POST', '/api/v1/accounts', {
+      groupId: groupByName('Bank'),
+      name: 'Dec Opening Bank',
+      initialBalance: 4_000_000,
+      initialBalanceDate: '2026-12-01',
+    });
+    expect(bankRes.status).toBe(201);
+    const bank = bankRes.data as { id: string; initialBalanceDate: string | null };
+    expect(bank.initialBalanceDate).toBe('2026-12-01');
+
+    // Before opening date: accounts list, get, totalStats, ledger, and budget all exclude opening cash
+    const novAccounts = await apiJson('GET', '/api/v1/accounts?asOfDate=2026-11-30');
+    expect(novAccounts.status).toBe(200);
+    expect((novAccounts.data as { summary: { total: number } }).summary.total).toBe(0);
+
+    const novSingle = await apiJson('GET', `/api/v1/accounts/${bank.id}?asOfDate=2026-11-30`);
+    expect(novSingle.status).toBe(200);
+    expect((novSingle.data as { balance: number }).balance).toBe(0);
+
+    const stats = await apiJson('GET', '/api/v1/accounts/stats?months=2&asOfMonth=2026-12');
+    expect(stats.status).toBe(200);
+    const statsPoints = stats.data as Array<{ month: string; balance: number }>;
+    expect(statsPoints[0]).toMatchObject({ month: '2026-11', balance: 0 });
+    expect(statsPoints[1]).toMatchObject({ month: '2026-12', balance: 4_000_000 });
+
+    const novLedger = await apiJson(
+      'GET',
+      `/api/v1/accounts/${bank.id}/ledger?view=daily&anchor=2026-11`,
+    );
+    expect(novLedger.status).toBe(200);
+    expect((novLedger.data as { summary: { balance: number } }).summary.balance).toBe(0);
+
+    const novBudget = await apiJson('GET', '/api/v1/budget/2026-11');
+    expect(novBudget.status).toBe(200);
+    expect(novBudget.data).toMatchObject({ onBudgetCash: 0, readyToAssign: 0 });
+
+    const decBudget = await apiJson('GET', '/api/v1/budget/2026-12');
+    expect(decBudget.status).toBe(200);
+    expect(decBudget.data).toMatchObject({ onBudgetCash: 4_000_000, readyToAssign: 4_000_000 });
+
+    // 2. PATCH /api/v1/accounts/groups/reorder (registered before /:id)
+    const groupsBefore = await apiJson('GET', '/api/v1/accounts/groups');
+    expect(groupsBefore.status).toBe(200);
+    const groupIds = (groupsBefore.data as Array<{ id: string }>).map((g) => g.id);
+    const reversedGroupIds = [...groupIds].reverse();
+
+    const reorderGroupsRes = await apiJson('PATCH', '/api/v1/accounts/groups/reorder', {
+      orderedIds: reversedGroupIds,
+    });
+    expect(reorderGroupsRes.status).toBe(200);
+    expect(reorderGroupsRes.data).toEqual({ ok: true });
+
+    const groupsAfter = await apiJson('GET', '/api/v1/accounts/groups');
+    expect((groupsAfter.data as Array<{ id: string }>).map((g) => g.id)).toEqual(reversedGroupIds);
+
+    // 3. Partial PATCH /api/v1/notes/:id { isPinned: true } preserves title/body/color
+    const createNoteRes = await apiJson('POST', '/api/v1/notes', {
+      noteDate: '2026-12-10',
+      title: 'Payday checklist',
+      body: 'Transfer rent and savings',
+      color: 'amber',
+      isPinned: false,
+    });
+    expect(createNoteRes.status).toBe(201);
+    const noteId = (createNoteRes.data as { id: string }).id;
+
+    const pinNoteRes = await apiJson('PATCH', `/api/v1/notes/${noteId}`, { isPinned: true });
+    expect(pinNoteRes.status).toBe(200);
+    expect(pinNoteRes.data).toMatchObject({
+      id: noteId,
+      noteDate: '2026-12-10',
+      title: 'Payday checklist',
+      body: 'Transfer rent and savings',
+      color: 'amber',
+      isPinned: true,
+    });
+
+    // 4. Partial PATCH /api/v1/bookmarks/:id { name } preserves amount/note/description
+    const createBmRes = await apiJson('POST', '/api/v1/bookmarks', {
+      name: 'Morning Kopi',
+      type: 'expense',
+      accountId: bank.id,
+      categoryId: FOOD_ID,
+      amount: 28_000,
+      note: 'Oat latte',
+      description: 'Corner cafe',
+    });
+    expect(createBmRes.status).toBe(201);
+    const bmId = (createBmRes.data as { id: string }).id;
+
+    const patchBmRes = await apiJson('PATCH', `/api/v1/bookmarks/${bmId}`, {
+      name: 'Iced Kopi',
+    });
+    expect(patchBmRes.status).toBe(200);
+    expect(patchBmRes.data).toMatchObject({
+      id: bmId,
+      name: 'Iced Kopi',
+      amount: 28_000,
+      feeAmount: 0,
+      note: 'Oat latte',
+      description: 'Corner cafe',
+    });
+
+    // 5. twice_a_month schedule creation & run-due
+    const schedRes = await apiJson('POST', '/api/v1/schedules', {
+      type: 'income',
+      cadence: 'twice_a_month',
+      nextRunDate: '2026-12-01',
+      accountId: bank.id,
+      categoryId: SALARY_ID,
+      amount: 2_000_000,
+      note: 'Semi-monthly paycheck',
+    });
+    expect(schedRes.status).toBe(201);
+    const schedId = (schedRes.data as { id: string }).id;
+
+    const runDueRes = await apiJson('POST', '/api/v1/schedules/run-due', {
+      upToDate: '2027-01-05',
+    });
+    expect(runDueRes.status).toBe(200);
+    expect((runDueRes.data as { generatedCount: number }).generatedCount).toBe(3);
+
+    const schedAfter = await apiJson('GET', `/api/v1/schedules/${schedId}`);
+    expect(schedAfter.status).toBe(200);
+    expect((schedAfter.data as { nextRunDate: string }).nextRunDate).toBe('2027-01-16');
+  });
 });

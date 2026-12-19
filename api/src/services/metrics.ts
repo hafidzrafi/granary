@@ -367,12 +367,12 @@ export function computeDailyAllowance(
 function computeLiquidOnBudgetAssets(db: Database, endDate: string): number {
   const liquidAccounts = db
     .prepare(
-      `SELECT a.id, a.initial_balance
+      `SELECT a.id, a.initial_balance, a.initial_balance_date
        FROM accounts a
        JOIN account_groups g ON g.id = a.group_id
        WHERE a.is_on_budget = 1 AND g.kind = 'asset'`,
     )
-    .all() as Array<{ id: string; initial_balance: number }>;
+    .all() as Array<{ id: string; initial_balance: number; initial_balance_date: string | null }>;
 
   if (liquidAccounts.length === 0) {
     return 0;
@@ -382,7 +382,9 @@ function computeLiquidOnBudgetAssets(db: Database, endDate: string): number {
   let total = 0;
   for (const acc of liquidAccounts) {
     liquidIds.add(acc.id);
-    total = assertSafeRupiah(total + acc.initial_balance);
+    if (acc.initial_balance_date === null || acc.initial_balance_date <= endDate) {
+      total = assertSafeRupiah(total + acc.initial_balance);
+    }
   }
 
   const placeholders = liquidAccounts.map(() => '?').join(', ');
