@@ -1,6 +1,6 @@
 # Granary
 
-Self-hosted personal finance web application that combines a five-tab daily transaction ledger with zero-based envelope budgeting, backed by Express 5, native Node.js SQLite (`node:sqlite`), and React 19. All monetary values use integer Rupiah (`IDR`) and calendar dates resolve in `Asia/Jakarta` (`WIB`).
+Self-hosted personal finance app combining daily transaction tracking with zero-based envelope budgeting. Built with Express 5, native Node.js SQLite (`node:sqlite`), and React 19; amounts are stored as integer Rupiah (`IDR`) and dates use `Asia/Jakarta` (`WIB`).
 
 ## Requirements
 
@@ -9,9 +9,9 @@ Self-hosted personal finance web application that combines a five-tab daily tran
 
 ## Setup
 
-Install workspace dependencies, copy the environment template, and build the API and web client:
-
 ```sh
+git clone https://github.com/hafidzrafi/granary.git
+cd granary
 npm install
 cp .env.example .env
 npm run build
@@ -23,19 +23,19 @@ npm run build
 |---|---|---|
 | `PORT` | `3000` | HTTP server port |
 | `HOST` | `127.0.0.1` | HTTP bind address |
-| `GRANARY_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` | Optional comma-separated `Host` allowlist for authenticated reverse proxies/tunnels |
+| `GRANARY_ALLOWED_HOSTS` | `localhost`, `127.0.0.1`, `[::1]` | Comma-separated `Host` allowlist for deployments behind a reverse proxy or tunnel |
 | `GRANARY_DB_PATH` | `./data/granary.sqlite` | SQLite database file path |
-| `LOG_LEVEL` | `info` | Pino structured log level |
+| `LOG_LEVEL` | `info` | Pino log level |
 
 ## Usage
 
-Start the single-process server serving both `/api/v1` and the built React client:
+Start the server serving both `/api/v1` and the built web client (reads `.env` if present):
 
 ```sh
-node api/dist/server.js
+node --env-file-if-exists=.env api/dist/server.js
 ```
 
-Verify the running instance:
+Check health:
 
 ```sh
 curl -s http://127.0.0.1:3000/api/v1/health
@@ -49,19 +49,19 @@ Expected response:
 
 ## Scope
 
-Granary organizes workflows across five tabs:
+- **Trans.:** Daily grouped ledger, bulk actions, Calendar grid with day sheet, Monthly weekly totals, monthly budget progress with Excel export, notes, search, filter summary, and entry drawers (4x4 keypad, 5x4 calculator, split transactions, and on-budget/off-budget transfers).
+- **Stats:** Weekly, Monthly, Annually, and custom Period breakdowns with donut charts and 8-month category drill-downs.
+- **Accounts:** Assets and Liabilities Net Worth summary, grouped ordering, hidden accounts, opening balance dates, 6-month charts, and per-account ledgers.
+- **Budget:** Zero-based monthly envelopes with rollover, `Ready to Assign`, `Move Money`, `Age of Money` (FIFO), `Daily Spend Allowance`, and `Financial Runway` (`avg_3m` and `assigned_burn`).
+- **More:** Two-level categories, `Transfer-Expense` on-budget account rules, 14-cadence repeat schedules, bookmarks, Dark/Light/System themes, Excel (`.xlsx`) import with dry-run preview and export, and SQLite backup downloads (`VACUUM INTO`).
 
-- **Trans.:** Daily grouped ledger with multi-select bulk actions, Calendar grid with day sheet, Monthly expandable weekly totals, Total category budget progress with Excel export, Note memos, Search, Filter summary, and contextual transaction entry (4x4 keypad, 5x4 calculator, manual split transactions, and on-budget/off-budget transfers).
-- **Stats:** Weekly, Monthly, Annually, and custom Period breakdowns with SVG donut charts, ranked categories, and 8-month category/subcategory drill-downs.
-- **Accounts:** Asset and Liability Net Worth summary, account groups, ordering, hidden accounts, 6-month Net Worth and deposit/withdrawal charts, and per-account ledgers.
-- **Budget:** Zero-based monthly envelopes with rollover, `Ready to Assign`, atomic `Move Money`, `Age of Money` (FIFO), `Daily Spend Allowance`, and `Financial Runway` (`avg_3m` and `assigned_burn`).
-- **More:** Two-level categories, `Transfer-Expense` on-budget account rules, 14-cadence repeat schedules, bookmarks, Dark/Light/System themes, Excel import (with dry-run preview) and export, and atomic SQLite `VACUUM INTO` backup downloads.
+## Known Limitations
 
-Intentional non-goals for `v0.1.0`: single-user local-first deployment (no cloud sync or user auth), IDR-only integer amounts (no FX conversion), no automated bank scraping, and no credit card billing cycles or installment plans.
+- Single-user only, with no built-in authentication or cloud sync; put it behind an authenticated reverse proxy or tunnel before exposing it beyond localhost.
+- `IDR`-only integer amounts (no FX conversion).
+- No bank scraping, credit card billing cycles, or installment plans.
 
 ## Development
-
-Run the full verification suite from the repository root:
 
 ```sh
 npm run typecheck
@@ -71,7 +71,9 @@ npm run build
 npm run test:e2e
 ```
 
-For Vite hot reload during frontend development while running the API server separately:
+CI runs `npx vitest run --exclude api/tests/perf.test.ts` before `npx vitest run api/tests/perf.test.ts` so the 50,000-transaction latency benchmark runs without parallel worker contention.
+
+For frontend hot reload against a separately running API server:
 
 ```sh
 npm run dev --workspace=@granary/web

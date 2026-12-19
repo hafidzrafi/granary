@@ -1,6 +1,7 @@
 {
   "name": "granary",
   "version": "0.1.0",
+  "description": "Self-hosted personal finance app combining daily transaction tracking with zero-based envelope budgeting.",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",

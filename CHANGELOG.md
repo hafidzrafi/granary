@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-19
+
 ### Added
-- Monorepo workspace (`shared`, `api`, `web`) targeting Node.js `>=26.0.0`, TypeScript `6.0.3` strict mode, ESLint `10.17.0` flat config, Vitest `5.1.2`, and Playwright `1.65.0`.
-- Shared integer Rupiah (`IDR`) parsing/formatting, `Asia/Jakarta` calendar and 14 repeat cadence date utilities, and Zod 4 API contracts (`@granary/shared`).
-- Native `node:sqlite` (WAL + `BEGIN IMMEDIATE`) schema, migrations, default account groups, categories (including protected system `Transfer Fee`), and baseline settings.
-- Express 5 REST API (`/api/v1`) covering accounts, categories, transactions (single, manual split, and on-budget/off-budget transfers), bulk actions, stats and 8-month category drill-downs, filter summaries, zero-based YNAB budget envelopes, atomic `moveMoney`, FIFO `Age of Money`, `Daily Spend Allowance`, `Financial Runway` (`avg_3m` and `assigned_burn`), repeat schedules, bookmarks, notes, settings, `.xlsx` import/export, and atomic `VACUUM INTO` SQLite backup downloads.
-- Responsive 5-tab React 19 + Tailwind CSS 4 web client (`Trans.`, `Stats`, `Accounts`, `Budget`, `More`) with Dark and Light themes, contextual entry drawers (4x4 keypad, 5x4 calculator, 2-pane category picker, account grid, manual split parity guard), inline SVG analytics charts, zero-based budget workspace, and cross-tab transaction edit sheet.
-- Unit, API integration, 50,000-transaction query latency benchmark, and desktop/mobile Playwright end-to-end test suites.
-- GitHub Actions CI workflow running typecheck, lint, test, and build gates.
+- Daily transaction tracking (`Trans.`) with Daily, Calendar, Monthly, Total, and Note views, search, filters, bulk actions, bookmarks, and 14-cadence repeat schedules.
+- Transaction entry with a 4x4 keypad, 5x4 calculator, split transactions, and on-budget or off-budget transfers using integer Rupiah (`IDR`) and `Asia/Jakarta` dates.
+- Spending and income breakdowns (`Stats`) across Weekly, Monthly, Annually, and custom periods with 8-month category drill-downs.
+- Account management (`Accounts`) with Assets and Liabilities Net Worth, grouped ordering, hidden accounts, opening balance dates, 6-month charts, and per-account ledgers.
+- Zero-based envelope budgeting (`Budget`) with monthly rollover, `Ready to Assign`, `Move Money`, `Age of Money` (FIFO), `Daily Spend Allowance`, and `Financial Runway` (`avg_3m` and `assigned_burn`).
+- Settings and data portability (`More`) with two-level categories, `Transfer-Expense` rules, Dark/Light/System themes, Excel (`.xlsx`) import with dry-run preview and export, and SQLite backup downloads.
+- Single-process self-hosted server with REST API (`/api/v1`) and optional `GRANARY_ALLOWED_HOSTS` allowlist.
+
+[Unreleased]: https://github.com/hafidzrafi/granary/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hafidzrafi/granary/releases/tag/v0.1.0
