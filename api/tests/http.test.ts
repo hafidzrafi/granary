@@ -399,7 +399,7 @@ describe('HTTP REST API (/api/v1)', () => {
       expect(ok.headers['x-frame-options']).toBe('DENY');
       expect(ok.headers['referrer-policy']).toBe('no-referrer');
       expect(ok.headers['cross-origin-resource-policy']).toBe('same-origin');
-      expect(ok.headers['content-security-policy']).toBe("frame-ancestors 'none'");
+      expect(String(ok.headers['content-security-policy'])).toContain("frame-ancestors 'none'");
       expect(ok.headers['x-powered-by']).toBeUndefined();
     }
 
@@ -764,5 +764,173 @@ describe('HTTP REST API (/api/v1)', () => {
     const schedAfter = await apiJson('GET', `/api/v1/schedules/${schedId}`);
     expect(schedAfter.status).toBe(200);
     expect((schedAfter.data as { nextRunDate: string }).nextRunDate).toBe('2027-01-16');
+  });
+
+  it('enforces full CSP, Permissions-Policy, and rejects Sec-Fetch-Site: same-site on /api', async () => {
+    const res = await dispatchRaw('GET', '/api/v1/health');
+    expect(res.status).toBe(200);
+    const csp = String(res.headers['content-security-policy'] ?? '');
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(String(res.headers['permissions-policy'] ?? '')).toContain('camera=()');
+
+    const sameSite = await dispatchRaw('GET', '/api/v1/health', {
+      headers: { 'sec-fetch-site': 'same-site' },
+    });
+    expect(sameSite.status).toBe(403);
+    expect(JSON.parse(sameSite.body.toString('utf8'))).toMatchObject({
+      error: { code: 'FORBIDDEN_ORIGIN' },
+    });
+
+    const sameOrigin = await dispatchRaw('GET', '/api/v1/health', {
+      headers: { 'sec-fetch-site': 'same-origin' },
+    });
+    expect(sameOrigin.status).toBe(200);
+    expect(sameOrigin.headers['cache-control']).toBe('no-store');
+
+    // Verify Pino request logger strips query string (?q=secret) and default redaction covers CF Access JWT
+    const capturedLogs: string[] = [];
+    const capturingLogger = pino(
+      { level: 'info' },
+      {
+        write(chunk: string) {
+          capturedLogs.push(chunk);
+        },
+      },
+    );
+    const loggedApp = createApp({ db, logger: capturingLogger });
+    const loggedRes = await dispatchRaw('GET', '/api/v1/transactions?q=secret-salary', {
+      targetApp: loggedApp,
+    });
+    expect(loggedRes.status).toBe(200);
+    const httpLogLine = capturedLogs.find((line) => line.includes('http_request'));
+    expect(httpLogLine).toBeDefined();
+    expect(httpLogLine).not.toContain('secret-salary');
+    expect(JSON.parse(httpLogLine ?? '{}')).toMatchObject({
+      method: 'GET',
+      path: '/api/v1/transactions',
+      statusCode: 200,
+    });
+  });
+
+  it('covers route-level wiring for categories, calendar, monthly, bulk, stats drill-down, targets, transfer-expense, reorder, and deletes', async () => {
+    const bankRes = await apiJson('POST', '/api/v1/accounts', {
+      groupId: groupByName('Bank'),
+      name: 'Route Bank',
+      initialBalance: 1_000_000,
+    });
+    const bankId = (bankRes.data as { id: string }).id;
+    const cashRes = await apiJson('POST', '/api/v1/accounts', {
+      groupId: groupByName('Cash'),
+      name: 'Route Cash',
+      initialBalance: 200_000,
+    });
+    const cashId = (cashRes.data as { id: string }).id;
+
+    // Accounts reorder
+    expect(
+      (await apiJson('PATCH', '/api/v1/accounts/reorder', { orderedIds: [cashId, bankId] })).status,
+    ).toBe(200);
+
+    // Categories CRUD + 204 delete
+    const catCreate = await apiJson('POST', '/api/v1/categories', {
+      type: 'expense',
+      name: 'TempCat',
+      icon: 'tag',
+    });
+    expect(catCreate.status).toBe(201);
+    const catId = (catCreate.data as { id: string }).id;
+    expect((await apiJson('GET', '/api/v1/categories')).status).toBe(200);
+    expect((await apiJson('GET', `/api/v1/categories/${catId}`)).status).toBe(200);
+    expect((await apiJson('PATCH', `/api/v1/categories/${catId}`, { name: 'TempCat2' })).status).toBe(
+      200,
+    );
+    expect((await dispatchRaw('DELETE', `/api/v1/categories/${catId}`)).status).toBe(204);
+
+    // Transactions calendar, monthly, bulk, delete
+    const txRes = await apiJson('POST', '/api/v1/transactions', {
+      type: 'expense',
+      txDate: '2026-12-12',
+      accountId: bankId,
+      categoryId: FOOD_ID,
+      amount: 55_000,
+      note: 'Nasi Padang',
+    });
+    const txId = (txRes.data as { id: string }).id;
+    expect((await apiJson('GET', '/api/v1/transactions/calendar?month=2026-12')).status).toBe(200);
+    expect((await apiJson('GET', '/api/v1/transactions/monthly?year=2026')).status).toBe(200);
+    expect(
+      (
+        await apiJson('POST', '/api/v1/transactions/bulk', {
+          action: 'update_note',
+          ids: [txId],
+          note: 'Updated Padang',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await apiJson('GET', `/api/v1/stats/category/${FOOD_ID}?anchorMonth=2026-12`)).status,
+    ).toBe(200);
+    expect((await dispatchRaw('DELETE', `/api/v1/transactions/${txId}`)).status).toBe(204);
+
+    // Budget targets CRUD
+    expect((await apiJson('GET', '/api/v1/budget/targets')).status).toBe(200);
+    expect(
+      (
+        await apiJson('PUT', `/api/v1/budget/targets/${FOOD_ID}`, {
+          monthKey: 'DEFAULT',
+          targetAmount: 1_500_000,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await apiJson('GET', `/api/v1/budget/targets/${FOOD_ID}`)).status).toBe(200);
+    expect((await dispatchRaw('DELETE', `/api/v1/budget/targets/${FOOD_ID}/DEFAULT`)).status).toBe(
+      204,
+    );
+
+    // Settings transfer-expense
+    expect((await apiJson('GET', '/api/v1/settings/transfer-expense')).status).toBe(200);
+    expect(
+      (await apiJson('PUT', `/api/v1/settings/transfer-expense/${cashId}`, { isOnBudget: false }))
+        .status,
+    ).toBe(200);
+
+    // Bookmarks reorder + delete, Schedules patch + delete, Notes delete
+    const bm = await apiJson('POST', '/api/v1/bookmarks', {
+      name: 'BM1',
+      type: 'expense',
+      accountId: bankId,
+      categoryId: FOOD_ID,
+      amount: 20_000,
+    });
+    const bmId = (bm.data as { id: string }).id;
+    expect(
+      (await apiJson('PATCH', '/api/v1/bookmarks/reorder', { orderedIds: [bmId] })).status,
+    ).toBe(200);
+    expect((await dispatchRaw('DELETE', `/api/v1/bookmarks/${bmId}`)).status).toBe(204);
+
+    const sc = await apiJson('POST', '/api/v1/schedules', {
+      type: 'expense',
+      cadence: 'every_month',
+      nextRunDate: '2026-12-28',
+      accountId: bankId,
+      categoryId: FOOD_ID,
+      amount: 50_000,
+    });
+    const scId = (sc.data as { id: string }).id;
+    expect((await apiJson('PATCH', `/api/v1/schedules/${scId}`, { isActive: false })).status).toBe(
+      200,
+    );
+    expect((await dispatchRaw('DELETE', `/api/v1/schedules/${scId}`)).status).toBe(204);
+
+    const nt = await apiJson('POST', '/api/v1/notes', {
+      noteDate: '2026-12-26',
+      title: 'Temp',
+      body: 'Delete me',
+    });
+    const ntId = (nt.data as { id: string }).id;
+    expect((await dispatchRaw('DELETE', `/api/v1/notes/${ntId}`)).status).toBe(204);
   });
 });

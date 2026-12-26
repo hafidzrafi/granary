@@ -7,6 +7,7 @@ import { createApp, createDefaultLogger } from './app.js';
 import { openDatabase } from './db/connection.js';
 import { migrateDatabase } from './db/migrate.js';
 import { seedDefaults } from './db/seed.js';
+import { cleanupStaleBackupDirs } from './services/backup.js';
 
 export const logger = createDefaultLogger();
 
@@ -39,10 +40,15 @@ export function parseAllowedHosts(raw: string | undefined): readonly string[] | 
  */
 export function startServer(): ServerHandle {
   const dbPath = process.env['GRANARY_DB_PATH'] ?? './data/granary.sqlite';
-  const port = Number(process.env['PORT'] ?? '3000');
+  const rawPort = process.env['PORT'] ?? '3000';
+  const port = Number(rawPort);
+  if (rawPort.trim() === '' || !Number.isInteger(port) || port < 0 || port > 65_535) {
+    throw new Error(`Invalid PORT environment variable: ${rawPort}`);
+  }
   const host = process.env['HOST'] ?? '127.0.0.1';
   const allowedHosts = parseAllowedHosts(process.env['GRANARY_ALLOWED_HOSTS']);
 
+  cleanupStaleBackupDirs();
   const db = openDatabase(dbPath);
   migrateDatabase(db);
   seedDefaults(db);
@@ -82,7 +88,12 @@ export function startServer(): ServerHandle {
 const entryArg = process.argv[1];
 if (entryArg !== undefined && import.meta.url === pathToFileURL(entryArg).href) {
   const handle = startServer();
+  let shuttingDown = false;
   const shutdown = (): void => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
     void handle.close().finally(() => {
       process.exit(0);
     });

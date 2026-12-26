@@ -45,6 +45,7 @@ export default defineConfig(
       'playwright.config.ts',
       'tests/e2e/**/*.ts',
       'web/vite.config.ts',
+      'web/public/**/*.js',
     ],
     ...tseslint.configs.disableTypeChecked,
   },

@@ -911,6 +911,32 @@ describe('ExcelService export & import round-trip', () => {
       expect(capPreview.errors.some((e) => e.field === 'Parent Note')).toBe(true);
       expect(capPreview.errors.some((e) => e.field === 'Tags')).toBe(true);
       expect(capPreview.errors.some((e) => e.field === 'Amount')).toBe(true);
+
+      // Synthetic ZIP central directory claiming > 50 MB uncompressed rejected fail-closed with 400
+      const fakeZipBomb = Buffer.alloc(4 + 46 + 22, 0);
+      fakeZipBomb.writeUInt32LE(0x04034b50, 0); // local header magic
+      fakeZipBomb.writeUInt32LE(0x02014b50, 4); // central directory entry magic
+      fakeZipBomb.writeUInt32LE(60 * 1024 * 1024, 4 + 24); // 60 MB uncompressed size
+      fakeZipBomb.writeUInt32LE(0x06054b50, 50); // EOCD magic
+      fakeZipBomb.writeUInt16LE(1, 50 + 10); // totalEntries = 1
+      fakeZipBomb.writeUInt32LE(46, 50 + 12); // cdSize = 46
+      fakeZipBomb.writeUInt32LE(4, 50 + 16); // cdOffset = 4
+      await expect(targetExcel.importWorkbook(fakeZipBomb, { dryRun: true })).rejects.toMatchObject({
+        code: 'INVALID_EXCEL_FILE',
+        statusCode: 400,
+      });
+
+      // Concurrent importWorkbook() calls reject the second overlapping call with 429 TOO_MANY_REQUESTS
+      const validBuf = await sourceExcel.exportWorkbookBuffer();
+      const firstRun = targetExcel.importWorkbook(validBuf, { dryRun: true });
+      await expect(targetExcel.importWorkbook(validBuf, { dryRun: true })).rejects.toMatchObject({
+        code: 'TOO_MANY_REQUESTS',
+        statusCode: 429,
+      });
+      await firstRun;
+      // Slot is released after first worker exits
+      const afterRelease = await targetExcel.importWorkbook(validBuf, { dryRun: true });
+      expect(afterRelease.dryRun).toBe(true);
     } finally {
       source.cleanup();
       target.cleanup();
@@ -954,6 +980,23 @@ describe('BackupService (VACUUM INTO)', () => {
       handle.cleanup();
       expect(streamedBuf.subarray(0, 15).toString('utf8')).toBe('SQLite format 3');
       expect(existsSync(streamTempDir)).toBe(false);
+
+      // Single-flight lock rejects a second concurrent snapshot stream with 429 until cleanup runs
+      const first = backup.createSnapshotStream();
+      try {
+        let lockErr: unknown;
+        try {
+          backup.createSnapshotStream();
+        } catch (err: unknown) {
+          lockErr = err;
+        }
+        expect(lockErr).toBeInstanceOf(DomainError);
+        expect(lockErr).toMatchObject({ code: 'TOO_MANY_REQUESTS', statusCode: 429 });
+      } finally {
+        first.cleanup();
+      }
+      const afterRelease = backup.createSnapshotStream();
+      afterRelease.cleanup();
     } finally {
       for (const dir of snapshotDirs) {
         rmSync(dir, { recursive: true, force: true });

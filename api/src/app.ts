@@ -85,7 +85,11 @@ function isPayloadTooLargeError(err: unknown): boolean {
 export function createDefaultLogger(): Logger {
   return pino({
     level: process.env['LOG_LEVEL'] ?? 'info',
-    redact: ['req.headers.authorization', 'req.headers.cookie'],
+    redact: [
+      'req.headers.authorization',
+      'req.headers.cookie',
+      'req.headers["cf-access-jwt-assertion"]',
+    ],
   });
 }
 
@@ -105,7 +109,11 @@ export function createApp(options: CreateAppOptions): Express {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    );
     next();
   });
 
@@ -116,7 +124,7 @@ export function createApp(options: CreateAppOptions): Express {
       logger.info(
         {
           method: req.method,
-          path: req.originalUrl,
+          path: req.originalUrl.split('?')[0] ?? req.path,
           statusCode: res.statusCode,
           durationMs: Math.round(durationMs * 100) / 100,
         },
@@ -140,10 +148,15 @@ export function createApp(options: CreateAppOptions): Express {
   });
 
   app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
     const rawSecFetchSite = req.headers['sec-fetch-site'];
     const secFetchSite =
       typeof rawSecFetchSite === 'string' ? rawSecFetchSite.trim().toLowerCase() : undefined;
-    if (secFetchSite === 'cross-site') {
+    if (
+      secFetchSite !== undefined &&
+      secFetchSite !== 'same-origin' &&
+      secFetchSite !== 'none'
+    ) {
       res.status(403).json({
         error: {
           code: 'FORBIDDEN_ORIGIN',

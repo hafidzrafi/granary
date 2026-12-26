@@ -8,7 +8,7 @@ import { Database } from 'node:sqlite';
  */
 export function openDatabase(dbPath: string): Database {
   if (dbPath !== ':memory:') {
-    mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true });
+    mkdirSync(path.dirname(path.resolve(dbPath)), { recursive: true, mode: 0o700 });
   }
 
   const db = new Database(dbPath, {

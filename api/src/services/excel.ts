@@ -160,6 +160,10 @@ function unescapeFormulaCell(value: string): string {
   return value;
 }
 
+const MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
+const MAX_CONCURRENT_EXCEL_WORKERS = 1;
+let activeExcelWorkers = 0;
+
 function hasZipMagicBytes(buffer: Buffer): boolean {
   return (
     buffer.byteLength >= 4 &&
@@ -168,6 +172,68 @@ function hasZipMagicBytes(buffer: Buffer): boolean {
     buffer[2] === 0x03 &&
     buffer[3] === 0x04
   );
+}
+
+/**
+ * Inspects the ZIP central directory fail-closed to reject zip bombs exceeding
+ * MAX_ZIP_UNCOMPRESSED_BYTES, ZIP64 headers, or malformed archives before worker parsing.
+ * Actual decompression remains additionally bounded by worker heap (256 MB) and timeout (15s).
+ */
+function assertSafeZipUncompressedSize(buffer: Buffer): void {
+  const minEocdOffset = Math.max(0, buffer.byteLength - 65_557);
+  let eocdOffset = -1;
+  for (let i = buffer.byteLength - 22; i >= minEocdOffset; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      const commentLen = buffer.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === buffer.byteLength) {
+        eocdOffset = i;
+        break;
+      }
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400);
+  }
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+  if (
+    totalEntries === 0xffff ||
+    cdSize === 0xffffffff ||
+    cdOffset === 0xffffffff ||
+    cdOffset + cdSize > eocdOffset
+  ) {
+    throw new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400);
+  }
+  const cdEnd = cdOffset + cdSize;
+  let cursor = cdOffset;
+  let seenEntries = 0;
+  let totalUncompressed = 0;
+  while (cursor + 46 <= cdEnd) {
+    if (buffer.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400);
+    }
+    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
+    const nameLen = buffer.readUInt16LE(cursor + 28);
+    const extraLen = buffer.readUInt16LE(cursor + 30);
+    const commentLen = buffer.readUInt16LE(cursor + 32);
+    if (uncompressedSize === 0xffffffff) {
+      throw new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400);
+    }
+    totalUncompressed += uncompressedSize;
+    if (totalUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES) {
+      throw new DomainError(
+        'INVALID_EXCEL_FILE',
+        'Excel archive uncompressed size exceeds 50 MB limit',
+        400,
+      );
+    }
+    seenEntries += 1;
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  if (seenEntries !== totalEntries) {
+    throw new DomainError('INVALID_EXCEL_FILE', 'Unable to parse Excel workbook', 400);
+  }
 }
 
 function resolveExcelWorkerUrl(): URL {
@@ -183,24 +249,57 @@ function resolveExcelWorkerUrl(): URL {
 }
 
 function parseWorkbookInWorker(buffer: Buffer): Promise<readonly ExtractedExcelRow[]> {
+  if (activeExcelWorkers >= MAX_CONCURRENT_EXCEL_WORKERS) {
+    return Promise.reject(
+      new DomainError('TOO_MANY_REQUESTS', 'Another Excel import is currently in progress', 429),
+    );
+  }
+  assertSafeZipUncompressedSize(buffer);
+  activeExcelWorkers += 1;
+
   return new Promise((resolve, reject) => {
+    let released = false;
+    const releaseSlot = (): void => {
+      if (released) {
+        return;
+      }
+      released = true;
+      activeExcelWorkers = Math.max(0, activeExcelWorkers - 1);
+    };
+
     const workerInput: ExcelWorkerInput = {
       buffer: new Uint8Array(buffer),
       maxRows: MAX_IMPORT_ROWS,
     };
 
-    const worker = new Worker(resolveExcelWorkerUrl(), {
-      workerData: workerInput,
-      resourceLimits: {
-        maxOldGenerationSizeMb: EXCEL_WORKER_MAX_OLD_GEN_MB,
-      },
-    });
+    let worker: Worker;
+    try {
+      worker = new Worker(resolveExcelWorkerUrl(), {
+        workerData: workerInput,
+        resourceLimits: {
+          maxOldGenerationSizeMb: EXCEL_WORKER_MAX_OLD_GEN_MB,
+        },
+      });
+    } catch {
+      releaseSlot();
+      reject(new DomainError('INVALID_EXCEL_FILE', 'Failed to start Excel parser worker', 500));
+      return;
+    }
+
+    worker.once('exit', releaseSlot);
 
     let settled = false;
 
-    const cleanup = (): void => {
+    const cleanup = (): Promise<void> => {
       clearTimeout(timer);
-      void worker.terminate();
+      return worker.terminate().then(
+        () => {
+          releaseSlot();
+        },
+        () => {
+          releaseSlot();
+        },
+      );
     };
 
     const settleResolve = (rows: readonly ExtractedExcelRow[]): void => {
@@ -208,8 +307,9 @@ function parseWorkbookInWorker(buffer: Buffer): Promise<readonly ExtractedExcelR
         return;
       }
       settled = true;
-      cleanup();
-      resolve(rows);
+      void cleanup().finally(() => {
+        resolve(rows);
+      });
     };
 
     const settleReject = (err: DomainError): void => {
@@ -217,8 +317,9 @@ function parseWorkbookInWorker(buffer: Buffer): Promise<readonly ExtractedExcelR
         return;
       }
       settled = true;
-      cleanup();
-      reject(err);
+      void cleanup().finally(() => {
+        reject(err);
+      });
     };
 
     const timer = setTimeout(() => {
