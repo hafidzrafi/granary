@@ -125,7 +125,7 @@ export function CategoryPicker({
                     }
                   }}
                   className={cx(
-                    'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] px-2.5 py-2 text-left text-[13px] font-bold',
+                    'flex min-h-11 w-full min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-control border-[1.5px] px-2.5 py-2 text-left text-[13px] font-bold',
                     'transition-[border-color,background-color] duration-120 ease-out',
                     isFocused || isSelected
                       ? 'border-keyline bg-elevated text-ink'
@@ -133,7 +133,12 @@ export function CategoryPicker({
                     parent.isArchived && 'opacity-65 grayscale',
                   )}
                 >
-                  <RibbonBadge colorKey={parent.id} colorName={parent.icon || null} archived={parent.isArchived}>
+                  <RibbonBadge
+                    colorKey={parent.id}
+                    colorName={parent.icon || null}
+                    archived={parent.isArchived}
+                    className="min-w-0"
+                  >
                     {parent.name}
                   </RibbonBadge>
                   {hasChildren ? (
@@ -186,7 +191,7 @@ export function CategoryPicker({
                         choose(child.id);
                       }}
                       className={cx(
-                        'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-control border-[1.5px] px-3 py-2 text-left text-[13px] font-bold',
+                        'flex min-h-11 w-full min-w-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-control border-[1.5px] px-3 py-2 text-left text-[13px] font-bold',
                         isSelected
                           ? 'border-keyline bg-elevated text-ink'
                           : 'border-line-strong bg-surface text-ink-secondary hover:border-keyline hover:text-ink',
@@ -197,6 +202,7 @@ export function CategoryPicker({
                         colorKey={activeParent.id}
                         colorName={child.icon || activeParent.icon || null}
                         archived={child.isArchived}
+                        className="min-w-0"
                       >
                         {child.name}
                       </RibbonBadge>

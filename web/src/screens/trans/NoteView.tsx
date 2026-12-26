@@ -258,16 +258,12 @@ export function NoteView({ month }: NoteViewProps) {
           <div className="h-36 rounded-card border-2 border-line bg-surface" />
         </div>
       ) : notes.length === 0 ? (
-        <Card className="flex flex-col items-start gap-3 py-6">
+        <Card className="flex flex-col items-start gap-2 py-6">
           <p className="text-sm text-ink-secondary">
             {pinnedOnly
               ? `No pinned notes in ${formatMonthLabel(month)}.`
-              : `No notes recorded for ${formatMonthLabel(month)} yet.`}
+              : `No notes recorded for ${formatMonthLabel(month)} yet. Tap New Note above to add one.`}
           </p>
-          <Button variant="solid" tone="available" size="sm" onClick={openCreateModal}>
-            <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
-            Add First Note
-          </Button>
         </Card>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

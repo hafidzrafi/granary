@@ -713,7 +713,12 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
     (type !== 'transfer' && !splitReady);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div
+      className={cx(
+        'flex flex-col gap-3',
+        variant === 'inline' ? 'h-full min-h-0' : 'min-h-full',
+      )}
+    >
       <div
         className={cx(
           'flex shrink-0 items-center gap-2',
@@ -774,35 +779,44 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         <div
           role="toolbar"
           aria-label="Entry actions"
-          className="grid shrink-0 grid-cols-3 gap-1.5 rounded-control border-[1.5px] border-line bg-canvas p-1"
+          className="grid shrink-0 grid-cols-3 gap-1 rounded-control border-[1.5px] border-line bg-canvas p-1"
         >
-          <Button
-            variant={confirmDelete ? 'solid' : 'ghost'}
-            tone={confirmDelete ? 'expense' : 'neutral'}
-            size="sm"
+          <button
+            type="button"
             disabled={submitting}
             onClick={() => {
               void handleDelete();
             }}
+            className={cx(
+              'inline-flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-control border-[1.5px] px-2 font-display text-xs font-semibold transition-colors duration-120 ease-out disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8',
+              confirmDelete
+                ? 'border-keyline bg-fill-expense text-ribbon-ink'
+                : 'border-transparent bg-transparent text-ink-secondary hover:bg-elevated hover:text-ink',
+            )}
           >
-            <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>{confirmDelete ? 'Confirm' : 'Delete'}</span>
-          </Button>
-          <Button variant="ghost" size="sm" disabled={submitting} onClick={handleCopy}>
-            <Copy size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>Copy</span>
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
+            <Trash2 size={14} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">{confirmDelete ? 'Confirm' : 'Delete'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={handleCopy}
+            className="inline-flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-control border-[1.5px] border-transparent bg-transparent px-2 font-display text-xs font-semibold text-ink-secondary transition-colors duration-120 ease-out hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8"
+          >
+            <Copy size={14} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Copy</span>
+          </button>
+          <button
+            type="button"
             disabled={submitting}
             onClick={() => {
               void handleSaveBookmark();
             }}
+            className="inline-flex min-h-11 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-control border-[1.5px] border-transparent bg-transparent px-2 font-display text-xs font-semibold text-ink-secondary transition-colors duration-120 ease-out hover:bg-elevated hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 md:min-h-8"
           >
-            <Bookmark size={14} strokeWidth={1.75} aria-hidden="true" />
-            <span>Bookmark</span>
-          </Button>
+            <Bookmark size={14} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+            <span className="truncate">Bookmark</span>
+          </button>
         </div>
       ) : null}
 
@@ -892,7 +906,12 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5">
+      <div
+        className={cx(
+          'flex flex-1 flex-col gap-1.5',
+          variant === 'inline' && 'min-h-0 overflow-y-auto pr-0.5',
+        )}
+      >
         {type === 'transfer' ? (
           <>
             <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
@@ -1123,7 +1142,10 @@ export function EntryPanel({ variant = 'inline', onSaved }: EntryPanelProps) {
           className="mt-auto pt-1"
         />
       ) : (
-        <div ref={footerRef} className="flex shrink-0 items-center gap-2 border-t-2 border-line pt-3">
+        <div
+          ref={footerRef}
+          className="sticky bottom-0 -mx-4 mt-auto flex shrink-0 items-center gap-2 border-t-2 border-line bg-surface px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
+        >
           {!isEditing ? (
             <Button
               variant="outline"

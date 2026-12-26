@@ -817,7 +817,7 @@ export function CategoryDrillDown({
                                     <span>· {tx.categoryName}</span>
                                   ) : null}
                                   <span className="inline-flex items-center gap-1">
-                                    ·
+                                    <span aria-hidden="true">·</span>
                                     {tx.type === 'transfer' ? (
                                       <ArrowRightLeft
                                         size={12}
@@ -825,7 +825,7 @@ export function CategoryDrillDown({
                                         aria-hidden="true"
                                       />
                                     ) : null}
-                                    {accountLabel}
+                                    <span>{accountLabel}</span>
                                   </span>
                                 </div>
                               </div>

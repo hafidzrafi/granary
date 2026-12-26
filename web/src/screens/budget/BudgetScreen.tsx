@@ -692,7 +692,7 @@ export function BudgetScreen() {
                   ) : null}
                 </div>
                 <p className="text-xs text-ink-muted">
-                  Edit Assigned inline and press Enter to save.
+                  Tap Assigned to edit; tap Check or press Enter to save.
                 </p>
               </div>
 

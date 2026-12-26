@@ -85,7 +85,7 @@ function buildCategoryMaps(nodes: readonly CategoryTreeNode[]): {
     });
 
     for (const child of parent.children) {
-      const fullName = `${parent.name} > ${child.name}`;
+      const fullName = `${parent.name} · ${child.name}`;
       options.push({
         id: child.id,
         label: fullName,

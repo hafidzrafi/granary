@@ -108,9 +108,11 @@ textarea {
   color: var(--ribbon-ink);
 }
 
-:focus-visible {
-  outline: 2px solid var(--keyline-ink);
-  outline-offset: 2px;
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--keyline-ink);
+    outline-offset: 2px;
+  }
 }
 
 @keyframes sheet-in {
