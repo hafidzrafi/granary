@@ -36,7 +36,8 @@ export function TransScreen() {
   const [filterOpen, setFilterOpen] = useState(false);
 
   useEffect(() => {
-    if (subTab !== 'note') return undefined;
+    const suppress = subTab === 'monthly' || subTab === 'total' || subTab === 'note';
+    if (!suppress) return undefined;
     setFabSuppressed(true);
     return () => {
       setFabSuppressed(false);

@@ -609,7 +609,7 @@ function DeleteAccountModal({
 }
 
 export function AccountsScreen({ onSelectTx }: AccountsScreenProps) {
-  const { mutationVersion } = useEntry();
+  const { mutationVersion, tabResetVersion } = useEntry();
   const isDesktop = useIsDesktop();
   const currentMonth = useMemo(() => jakartaMonth(), []);
 
@@ -617,6 +617,11 @@ export function AccountsScreen({ onSelectTx }: AccountsScreenProps) {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const [rightPane, setRightPane] = useState<RightPaneState>(null);
+
+  useEffect(() => {
+    if (tabResetVersion === 0) return;
+    setRightPane(null);
+  }, [tabResetVersion]);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [formState, setFormState] = useState<{

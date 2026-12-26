@@ -1,5 +1,14 @@
 import { AlertTriangle, Plus, RefreshCw, X } from 'lucide-react';
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { BottomNav } from './BottomNav';
 import { NavRail, type TabId } from './NavRail';
 import { TopBar } from './TopBar';
@@ -19,6 +28,7 @@ export interface EntryContextValue {
   readonly notifyMutation: () => void;
   readonly fabSuppressed: boolean;
   readonly setFabSuppressed: (suppressed: boolean) => void;
+  readonly tabResetVersion: number;
 }
 
 const noop = (): void => {};
@@ -31,6 +41,7 @@ export const EntryContext = createContext<EntryContextValue>({
   notifyMutation: noop,
   fabSuppressed: false,
   setFabSuppressed: noop,
+  tabResetVersion: 0,
 });
 
 export function useEntry(): EntryContextValue {
@@ -40,12 +51,20 @@ export function useEntry(): EntryContextValue {
 export interface AppShellProps {
   activeTab: TabId;
   onNavigate: (tab: TabId) => void;
+  tabResetVersion?: number;
   /** Render prop for the `Trans.` workspace and its right/mobile Entry panel. */
   renderTrans?: () => ReactNode;
   children?: ReactNode;
 }
 
-export function AppShell({ activeTab, onNavigate, renderTrans, children }: AppShellProps) {
+export function AppShell({
+  activeTab,
+  onNavigate,
+  tabResetVersion = 0,
+  renderTrans,
+  children,
+}: AppShellProps) {
+  const mainRef = useRef<HTMLElement | null>(null);
   const [request, setRequest] = useState<EntryRequest | null>(null);
   const [prevTab, setPrevTab] = useState<TabId>(activeTab);
   const [mutationVersion, setMutationVersion] = useState(0);
@@ -61,6 +80,11 @@ export function AppShell({ activeTab, onNavigate, renderTrans, children }: AppSh
       setFabSuppressedState(false);
     }
   }
+
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0, behavior: 'instant' });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [activeTab, tabResetVersion]);
 
   useEffect(() => {
     const handleSessionExpired = (): void => {
@@ -97,8 +121,18 @@ export function AppShell({ activeTab, onNavigate, renderTrans, children }: AppSh
       notifyMutation,
       fabSuppressed,
       setFabSuppressed,
+      tabResetVersion,
     }),
-    [request, openEntry, closeEntry, mutationVersion, notifyMutation, fabSuppressed, setFabSuppressed],
+    [
+      request,
+      openEntry,
+      closeEntry,
+      mutationVersion,
+      notifyMutation,
+      fabSuppressed,
+      setFabSuppressed,
+      tabResetVersion,
+    ],
   );
 
   return (
@@ -142,7 +176,7 @@ export function AppShell({ activeTab, onNavigate, renderTrans, children }: AppSh
             </div>
           ) : null}
           <TopBar />
-          <main className="flex min-h-0 flex-1 flex-col overflow-y-auto md:overflow-hidden">
+          <main ref={mainRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto md:overflow-hidden">
             {activeTab === 'trans' ? (renderTrans ? renderTrans() : null) : children}
           </main>
         </div>

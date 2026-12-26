@@ -3,6 +3,7 @@ import { EntryPanel } from './components/entry/EntryPanel';
 import { AppShell, useEntry } from './components/layout/AppShell';
 import { TABS, type TabId } from './components/layout/NavRail';
 import { ModalSheet } from './components/ui/ModalSheet';
+import { cancelPendingModalUnwind } from './lib/modalHistory';
 import { hydrateTheme } from './lib/theme';
 import { AccountsScreen } from './screens/accounts/AccountsScreen';
 import { BudgetScreen } from './screens/budget/BudgetScreen';
@@ -51,6 +52,7 @@ function ActiveWorkspace({ activeTab }: { activeTab: Exclude<TabId, 'trans'> }) 
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>(tabFromLocation);
+  const [tabResetVersion, setTabResetVersion] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -70,18 +72,27 @@ export function App() {
     };
   }, []);
 
-  const navigate = useCallback((tab: TabId) => {
-    setActiveTab(tab);
-    const nextPath = TAB_TO_PATH.get(tab) ?? '/';
-    if (window.location.pathname !== nextPath) {
-      window.history.pushState(null, '', nextPath);
-    }
-  }, []);
+  const navigate = useCallback(
+    (tab: TabId) => {
+      if (tab === activeTab) {
+        setTabResetVersion((version) => version + 1);
+        return;
+      }
+      cancelPendingModalUnwind();
+      setActiveTab(tab);
+      const nextPath = TAB_TO_PATH.get(tab) ?? '/';
+      if (window.location.pathname !== nextPath) {
+        window.history.pushState(null, '', nextPath);
+      }
+    },
+    [activeTab],
+  );
 
   return (
     <AppShell
       activeTab={activeTab}
       onNavigate={navigate}
+      tabResetVersion={tabResetVersion}
       renderTrans={() => <TransScreen />}
     >
       {activeTab !== 'trans' ? <ActiveWorkspace activeTab={activeTab} /> : null}

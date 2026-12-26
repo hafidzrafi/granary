@@ -359,7 +359,7 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
       <div
         className={cx(
           'min-h-0 flex-1 overflow-y-auto px-4 pt-3 md:px-5 md:pb-6',
-          validSelectedIds.length > 0 ? 'pb-36' : 'pb-24',
+          validSelectedIds.length > 0 ? 'pb-40' : 'pb-32',
         )}
       >
         {state.status === 'loading' ? (
@@ -509,7 +509,15 @@ export function DailyView({ month, onSelectTx }: DailyViewProps) {
 
                               <div className="flex min-w-0 flex-col gap-0.5">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="truncate text-[13px] font-bold text-ink">
+                                  <span
+                                    className={cx(
+                                      'truncate text-[13px] font-bold text-ink',
+                                      tx.note.trim() === '' &&
+                                        !tx.isSplitParent &&
+                                        tx.type !== 'transfer' &&
+                                        'hidden sm:inline',
+                                    )}
+                                  >
                                     {displayTitle}
                                   </span>
                                   {tx.scheduleId !== null ? (
