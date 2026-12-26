@@ -8,7 +8,8 @@ import {
   Tags,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useEntry } from '../../components/layout/AppShell';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { cx } from '../../lib/cx';
@@ -107,8 +108,18 @@ function renderSection(section: MoreSectionId) {
 }
 
 export function MoreScreen() {
+  const { tabResetVersion } = useEntry();
   const [activeSection, setActiveSection] = useState<MoreSectionId>('categories');
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+
+  useEffect(() => {
+    if (tabResetVersion === 0) return;
+    setMobileDetailOpen(false);
+  }, [tabResetVersion]);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }, [mobileDetailOpen, activeSection]);
 
   const activeMeta = ALL_SECTIONS.find((item) => item.id === activeSection) ?? ALL_SECTIONS[0];
 
@@ -182,7 +193,7 @@ export function MoreScreen() {
                                   className={cx('size-2 shrink-0 rounded-full border border-keyline', item.dotClass)}
                                 />
                               </div>
-                              <p className="truncate text-xs text-ink-muted md:hidden">
+                              <p className="line-clamp-2 text-xs text-ink-muted md:hidden">
                                 {item.description}
                               </p>
                             </div>
@@ -213,7 +224,7 @@ export function MoreScreen() {
         )}
       >
         {mobileDetailOpen ? (
-          <div className="sticky top-14 z-10 flex items-center gap-2 border-b-2 border-line bg-rail px-3 py-2 md:hidden">
+          <div className="sticky top-0 z-10 flex items-center gap-2 border-b-2 border-line bg-rail px-3 py-2 md:hidden">
             <Button
               variant="ghost"
               size="sm"

@@ -937,28 +937,28 @@ export function BookmarksManager() {
             </p>
           ) : null}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t-2 border-line pt-3">
+          <div className="flex items-center justify-between gap-2 border-t-2 border-line pt-3">
             {editingBookmark !== null ? (
               <Button
                 variant={confirmDelete ? 'solid' : 'outline'}
                 tone="expense"
-                size="md"
+                size="sm"
                 disabled={saving}
                 onClick={() => {
                   void handleDelete();
                 }}
               >
-                <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
-                {confirmDelete ? 'Confirm Delete' : 'Delete'}
+                <Trash2 size={15} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+                {confirmDelete ? 'Confirm' : 'Delete'}
               </Button>
             ) : (
               <span />
             )}
 
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={saving}
                 onClick={() => {
                   setModalOpen(false);
@@ -966,8 +966,8 @@ export function BookmarksManager() {
               >
                 Cancel
               </Button>
-              <Button type="submit" variant="solid" tone="available" size="md" disabled={saving}>
-                {saving ? 'Saving...' : editingBookmark === null ? 'Create Bookmark' : 'Save Bookmark'}
+              <Button type="submit" variant="solid" tone="available" size="sm" disabled={saving}>
+                {saving ? 'Saving...' : editingBookmark === null ? 'Create' : 'Save'}
               </Button>
             </div>
           </div>

@@ -704,10 +704,10 @@ export function DataAndSettingsPanel() {
         </div>
       </Card>
 
-      <Card className="flex flex-wrap items-center justify-between gap-3">
+      <Card className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <Database size={18} strokeWidth={1.75} className="text-income" aria-hidden="true" />
+            <Database size={18} strokeWidth={1.75} className="shrink-0 text-income" aria-hidden="true" />
             <h3 className="font-display text-base font-semibold text-ink">SQLite Database Backup</h3>
           </div>
           <p className="mt-1 text-xs text-ink-secondary">
@@ -720,6 +720,7 @@ export function DataAndSettingsPanel() {
           tone="income"
           size="md"
           disabled={downloadingBackup}
+          className="w-full sm:w-auto"
           onClick={() => {
             void handleDownloadBackup();
           }}
