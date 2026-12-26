@@ -93,7 +93,7 @@ export function AmountKeypad({
               onClick={() => {
                 onChange(clearCalculator());
               }}
-              className="flex min-h-11 cursor-pointer items-center justify-center rounded-control border-[1.5px] border-line-strong bg-surface px-2.5 font-mono text-xs font-semibold text-ink-muted hover:border-keyline hover:text-ink md:min-h-8"
+              className="flex min-h-11 min-w-11 cursor-pointer items-center justify-center rounded-control border-[1.5px] border-line-strong bg-surface px-2.5 font-mono text-xs font-semibold text-ink-muted hover:border-keyline hover:text-ink md:min-h-8 md:min-w-8"
             >
               C
             </button>

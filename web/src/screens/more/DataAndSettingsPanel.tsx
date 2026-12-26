@@ -232,10 +232,50 @@ export function DataAndSettingsPanel() {
     }
   };
 
-  const exportUrl = api.io.exportExcelUrl({
-    from: exportFrom !== '' ? exportFrom : undefined,
-    to: exportTo !== '' ? exportTo : undefined,
-  });
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+
+  const triggerBlobDownload = (blob: Blob, filename: string): void => {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+    }, 1000);
+  };
+
+  const handleExportExcel = async (): Promise<void> => {
+    setExportingExcel(true);
+    setError(null);
+    try {
+      const blob = await api.io.exportExcel({
+        from: exportFrom !== '' ? exportFrom : undefined,
+        to: exportTo !== '' ? exportTo : undefined,
+      });
+      triggerBlobDownload(blob, 'granary-ledger.xlsx');
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    } finally {
+      setExportingExcel(false);
+    }
+  };
+
+  const handleDownloadBackup = async (): Promise<void> => {
+    setDownloadingBackup(true);
+    setError(null);
+    try {
+      const { blob, filename } = await api.io.backupSqlite();
+      triggerBlobDownload(blob, filename);
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
 
   const exportRangeInvalid = exportFrom !== '' && exportTo !== '' && exportFrom > exportTo;
 
@@ -457,14 +497,18 @@ export function DataAndSettingsPanel() {
                   Invalid range
                 </Button>
               ) : (
-                <a
-                  href={exportUrl}
-                  download="granary-ledger.xlsx"
-                  className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border-[1.5px] border-keyline bg-fill-available px-4 font-display text-sm font-semibold text-ribbon-ink transition-transform duration-120 ease-out active:scale-[0.97]"
+                <Button
+                  variant="solid"
+                  tone="available"
+                  size="md"
+                  disabled={exportingExcel}
+                  onClick={() => {
+                    void handleExportExcel();
+                  }}
                 >
                   <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-                  Export .xlsx
-                </a>
+                  {exportingExcel ? 'Exporting...' : 'Export .xlsx'}
+                </Button>
               )}
             </div>
           </div>
@@ -671,14 +715,18 @@ export function DataAndSettingsPanel() {
           </p>
         </div>
 
-        <a
-          href={api.io.backupSqliteUrl}
-          download
-          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-control border-[1.5px] border-keyline bg-fill-income px-4 font-display text-sm font-semibold text-ribbon-ink transition-transform duration-120 ease-out active:scale-[0.97]"
+        <Button
+          variant="solid"
+          tone="income"
+          size="md"
+          disabled={downloadingBackup}
+          onClick={() => {
+            void handleDownloadBackup();
+          }}
         >
           <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-          Download SQLite Backup
-        </a>
+          {downloadingBackup ? 'Preparing...' : 'Download SQLite Backup'}
+        </Button>
       </Card>
     </div>
   );

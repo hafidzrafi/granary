@@ -89,6 +89,8 @@ async function toApiError(response: Response): Promise<ApiError> {
   return new ApiError('HTTP_ERROR', `Request failed with status ${String(response.status)}`, response.status);
 }
 
+export const SESSION_EXPIRED_EVENT = 'granary:session-expired';
+
 async function send(
   method: string,
   path: string,
@@ -113,7 +115,7 @@ async function send(
     response.status === 302
   ) {
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('granary:session-expired'));
+      window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
     }
     throw new ApiError('SESSION_EXPIRED', 'Session expired. Reload to sign in again.', 401);
   }
@@ -832,5 +834,17 @@ export const api = {
       return payload as ExcelImportResult;
     },
     backupSqliteUrl: `${API_BASE}/backup/sqlite`,
+    backupSqlite: async (
+      opts?: RequestOptions,
+    ): Promise<{ readonly blob: Blob; readonly filename: string }> => {
+      const response = await send('GET', '/backup/sqlite', { signal: opts?.signal });
+      const disposition = response.headers.get('content-disposition') ?? '';
+      const match = /filename="([^"]+)"/.exec(disposition);
+      const filename = match?.[1] ?? 'granary-backup.sqlite';
+      return {
+        blob: await response.blob(),
+        filename,
+      };
+    },
   },
 } as const;

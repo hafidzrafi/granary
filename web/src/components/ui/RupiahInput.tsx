@@ -246,7 +246,7 @@ export function RupiahInput({
           onKeyDown={onKeyDown}
           className={cx(
             'min-w-0 flex-1 bg-transparent font-mono font-semibold text-ink tabular-nums placeholder:text-ink-muted focus:outline-none focus-visible:outline-none',
-            compact ? 'py-1.5 pr-2.5 text-[13px]' : 'py-2 pr-3 text-sm',
+            compact ? 'min-h-11 py-1.5 pr-2.5 text-[13px] md:min-h-9' : 'min-h-11 py-2 pr-3 text-sm',
             disabled && 'cursor-not-allowed',
             inputClassName,
           )}
