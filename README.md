@@ -44,7 +44,7 @@ curl -s http://127.0.0.1:3000/api/v1/health
 Expected response:
 
 ```json
-{"status":"ok","version":"0.1.0","db":true}
+{"status":"ok","version":"0.1.1","db":true}
 ```
 
 ## Scope
