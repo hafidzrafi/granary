@@ -1,6 +1,7 @@
 import { X } from 'lucide-react';
 import { useEffect, useId, useRef, type ComponentProps, type ReactNode, type SyntheticEvent } from 'react';
 import { cx } from '../../lib/cx';
+import { pushModalHistory } from '../../lib/modalHistory';
 import { Button } from './Button';
 
 export type ModalPlacement = 'center' | 'side';
@@ -56,7 +57,12 @@ export function ModalSheet({
   ...rest
 }: ModalSheetProps) {
   const innerRef = useRef<HTMLDialogElement | null>(null);
+  const onCloseRef = useRef(onClose);
   const titleId = useId();
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     const dialog = innerRef.current;
@@ -66,6 +72,13 @@ export function ModalSheet({
     } else if (!open && dialog.open) {
       dialog.close();
     }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    return pushModalHistory(() => {
+      onCloseRef.current();
+    });
   }, [open]);
 
   const setRefs = (node: HTMLDialogElement | null): void => {
@@ -123,7 +136,7 @@ export function ModalSheet({
       </header>
       <div
         className={cx(
-          'min-h-0 flex-1 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]',
+          'min-h-0 flex-1 overflow-y-auto px-4 pt-4 pb-[calc(1.75rem+env(safe-area-inset-bottom))]',
           bodyClassName,
         )}
       >
