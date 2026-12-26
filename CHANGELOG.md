@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-26
+
+### Fixed
+- Fixed `More` mobile sub-page sticky header offset (`sticky top-0`) so primary action buttons (`New Bookmark`, `New Category`, `New Schedule`) and section headings are no longer covered.
+- Fixed mobile `EntryPanel` nested scroll squeeze and action-bar icon crushing by using a single scroll container with a safe-area sticky footer and native compact toolbar buttons.
+- Fixed `RupiahInput` duplicate white focus ring on Android Chrome by placing global `:focus-visible` inside `@layer base` so the inner input's `focus-visible:outline-none` takes effect while keeping the wrapper focus outline.
+- Fixed `DataAndSettingsPanel` `SQLite Database Backup` card squeezing text on `360px` viewports, `BookmarksManager` edit modal footer wrapping onto two rows, and `CategoryPicker` chevron/badge overflow on long category names.
+- Fixed `ModalSheet` bottom safe-area clearance (`px-4 pt-4 pb-[calc(1.75rem+env(safe-area-inset-bottom))]`) so bottom action buttons in `New Note` and `Edit Bookmark` stay clear of the Android gesture bar.
+- Reset scroll position (`main` and `window`) on top-level tab and `More` section transitions, popped active `Accounts` and `More` detail views back to root on active-tab re-tap, suppressed the mobile FAB on `Monthly`/`Total`/`Note` sub-tabs, and increased `DailyView` bottom padding so the FAB clears the last transaction row.
+- Added a LIFO browser-history stack (`modalHistory.ts`) with deferred unwind and `replaceState` coalescing so the Android Back gesture closes only the topmost `ModalSheet` without leaving the app or desynchronizing nested auto-advance drawers.
+- Removed the duplicate empty-state CTA in `NoteView`, fixed missing middot spacing in `CategoryDrillDown`, unified `SearchDrawer` subcategory separators (`·`), aligned `BudgetScreen` inline-save helper copy with actual controls, and suppressed repeated category titles on note-less mobile `DailyView` rows.
+
 ## [0.1.1] - 2026-12-26
 
 ### Fixed
@@ -35,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Settings and data portability (`More`) with two-level categories, `Transfer-Expense` rules, Dark/Light/System themes, Excel (`.xlsx`) import with dry-run preview and export, and SQLite backup downloads.
 - Single-process self-hosted server with REST API (`/api/v1`) and optional `GRANARY_ALLOWED_HOSTS` allowlist.
 
-[Unreleased]: https://github.com/hafidzrafi/granary/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/hafidzrafi/granary/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/hafidzrafi/granary/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/hafidzrafi/granary/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hafidzrafi/granary/releases/tag/v0.1.0
