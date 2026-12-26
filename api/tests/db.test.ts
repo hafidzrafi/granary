@@ -1,6 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/connection.js';
 import { migrateDatabase } from '../src/db/migrate.js';
@@ -52,7 +53,7 @@ describe('SQLite database foundation (node:sqlite Database)', () => {
     }
   });
 
-  it('creates all 13 tables and 6 transaction indexes idempotently', () => {
+  it('creates all 13 tables and 7 transaction indexes idempotently', () => {
     const db = openDatabase(':memory:');
     try {
       migrateDatabase(db);
@@ -82,7 +83,7 @@ describe('SQLite database foundation (node:sqlite Database)', () => {
         .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'transactions' AND name LIKE 'idx_%' ORDER BY name")
         .all() as Array<{ name: string }>;
 
-      expect(indexes).toHaveLength(6);
+      expect(indexes).toHaveLength(7);
     } finally {
       db.close();
     }
@@ -306,6 +307,66 @@ describe('SQLite database foundation (node:sqlite Database)', () => {
       expect(integrity.integrity_check).toBe('ok');
     } finally {
       db.close();
+    }
+  });
+
+  it('applies migration 003_v011_indexes creating schedule_id and notes pinned indexes', () => {
+    const db = openDatabase(':memory:');
+    try {
+      migrateDatabase(db);
+      const indexes = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL")
+        .all() as Array<{ name: string }>;
+      const names = new Set(indexes.map((i) => i.name));
+      expect(names.has('idx_transactions_schedule_id')).toBe(true);
+      expect(names.has('idx_notes_pinned_date')).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('serializes overlapping BEGIN IMMEDIATE writes across worker threads on WAL database without SQLITE_BUSY', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'granary-wal-concurrency-'));
+    const dbPath = path.join(dir, 'concurrent.sqlite');
+    const db = openDatabase(dbPath);
+    try {
+      migrateDatabase(db);
+      seedDefaults(db);
+
+      const workerScript = `
+        import { workerData, parentPort } from 'node:worker_threads';
+        import { Database } from 'node:sqlite';
+        const conn = new Database(workerData.dbPath, { timeout: 5000 });
+        conn.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+        for (let i = 0; i < 10; i += 1) {
+          conn.exec('BEGIN IMMEDIATE');
+          conn.prepare(
+            "INSERT INTO accounts (id, group_id, name, currency, initial_balance, is_on_budget, is_hidden, sort_order, note, created_at, updated_at) VALUES (?, '10000000-0000-4000-8000-000000000002', ?, 'IDR', 100000, 1, 0, ?, '', '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z')"
+          ).run(\`33333333-3333-4333-8333-\${String(workerData.workerId * 100 + i).padStart(12, '0')}\`, \`W\${workerData.workerId}-\${i}\`, i + 1);
+          conn.exec('COMMIT');
+        }
+        conn.close();
+        parentPort.postMessage({ ok: true });
+      `;
+
+      const runWorker = (workerId: number): Promise<void> =>
+        new Promise((resolve, reject) => {
+          const worker = new Worker(workerScript, { eval: true, workerData: { dbPath, workerId } });
+          worker.once('message', () => {
+            resolve();
+          });
+          worker.once('error', reject);
+        });
+
+      await Promise.all([runWorker(1), runWorker(2)]);
+
+      const count = db.prepare('SELECT COUNT(*) AS n FROM accounts').get() as { n: number };
+      expect(count.n).toBe(20);
+      const integrity = db.prepare('PRAGMA integrity_check;').get() as { integrity_check: string };
+      expect(integrity.integrity_check).toBe('ok');
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

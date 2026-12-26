@@ -177,6 +177,45 @@ describe('MetricsService (Age of Money, Daily Allowance, Financial Runway)', () 
     }
   });
 
+  it('seeds Age of Money FIFO buckets from positive on-budget initial balances', () => {
+    const db = setupDb();
+    try {
+      const bankId = insertAccount(db, {
+        name: 'BCA',
+        initialBalance: 500_000,
+        initialBalanceDate: '2026-12-01',
+        isOnBudget: true,
+      });
+      // Future opening balance after cutoffDate must NOT be seeded
+      insertAccount(db, {
+        name: 'Future Wallet',
+        initialBalance: 1_000_000,
+        initialBalanceDate: '2026-12-20',
+        isOnBudget: true,
+      });
+
+      // Undated opening balance coexisting with dated opening balance must not precede older dated bucket
+      insertAccount(db, {
+        name: 'Undated Cash',
+        initialBalance: 500_000,
+        initialBalanceDate: null,
+        isOnBudget: true,
+      });
+
+      insertTx(db, {
+        type: 'expense',
+        txDate: '2026-12-11',
+        accountId: bankId,
+        categoryId: CAT_FOOD,
+        amount: 100_000,
+      });
+
+      expect(computeAgeOfMoney(db, '2026-12-11')).toBe(10);
+    } finally {
+      db.close();
+    }
+  });
+
   it('computes Daily Spend Allowance using Asia/Jakarta remainingDaysInMonth', () => {
     const db = setupDb();
     try {

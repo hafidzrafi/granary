@@ -414,7 +414,7 @@ function aggregateWindowCashflow(
       transferExpenseEnabled,
     );
     if (kind === 'internal') {
-      if (row.fee_amount > 0) {
+      if (row.fee_amount > 0 && row.src_on_budget === 1) {
         totalExpense = assertSafeRupiah(totalExpense + row.fee_amount);
         addDistributionEntry(
           expenseBuckets,
@@ -561,6 +561,19 @@ export function getCategoryDrillDown(
     subcategoryMeta.set(sub.id, sub);
   }
 
+  const filterCatIds =
+    filterSubcategoryId !== null
+      ? [filterSubcategoryId]
+      : category.parent_id !== null
+        ? [category.id]
+        : [category.id, ...subcategoryRows.map((s) => s.id)];
+  const includeTransferFeeRows =
+    category.id === SYSTEM_TRANSFER_FEE_CATEGORY_ID && filterSubcategoryId === null;
+  const catPlaceholders = filterCatIds.map(() => '?').join(', ');
+  const categoryPredicate = includeTransferFeeRows
+    ? `(t.category_id IN (${catPlaceholders}) OR (t.type = 'transfer' AND t.fee_amount > 0))`
+    : `t.category_id IN (${catPlaceholders})`;
+
   const rows = db
     .prepare(
       `SELECT
@@ -586,10 +599,10 @@ export function getCategoryDrillDown(
       JOIN accounts src ON src.id = t.account_id
       LEFT JOIN accounts dst ON dst.id = t.to_account_id
       LEFT JOIN categories cat ON cat.id = t.category_id
-      WHERE t.is_split_parent = 0 AND t.tx_date >= ? AND t.tx_date <= ?
+      WHERE t.is_split_parent = 0 AND t.tx_date >= ? AND t.tx_date <= ? AND ${categoryPredicate}
       ORDER BY t.tx_date DESC, t.occurred_at DESC, t.rowid DESC`,
     )
-    .all(from, to) as DrillDownQueryRow[];
+    .all(from, to, ...filterCatIds) as DrillDownQueryRow[];
 
   const trendAmounts = new Map<string, number>();
   const trendCounts = new Map<string, number>();
@@ -681,7 +694,7 @@ export function getCategoryDrillDown(
         recordMatch(row, row.fee_amount, true);
       }
     } else if (kind === 'internal') {
-      if (isTransferFeeCategory && row.fee_amount > 0) {
+      if (isTransferFeeCategory && row.fee_amount > 0 && row.src_on_budget === 1) {
         recordMatch(row, row.fee_amount, true);
       }
     } else if (kind === 'inflow') {

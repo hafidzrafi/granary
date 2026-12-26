@@ -522,11 +522,11 @@ describe('TransactionsService (Splits, Transfer-Expense matrix, Bulk, Calendar, 
     settings.updateSettings({ transferExpenseEnabled: false });
     const ledgerDisabled = transactions.listTransactions({ from: '2026-12-01', to: '2026-12-31' });
     expect(ledgerDisabled.items.every((item) => item.transferKind === 'internal')).toBe(true);
-    // Principal neutral; only transfer fees (3_500 + 2_500 + 1_000 = 7_000) count as expenses
+    // Principal neutral; only transfer fees paid by on-budget source accounts (2_500 + 1_000 = 3_500) count as expenses
     expect(ledgerDisabled.summary).toEqual({
       income: 0,
-      expenses: 7_000,
-      total: -7_000,
+      expenses: 3_500,
+      total: -3_500,
     });
 
     // When disabled, on -> off transfer without category is accepted
@@ -538,5 +538,33 @@ describe('TransactionsService (Splits, Transfer-Expense matrix, Bulk, Calendar, 
       amount: 100_000,
     });
     expect(uncategorizedOut.transferKind).toBe('internal');
+
+    // Off-budget -> off-budget transfer with fee must stay 'off_budget' even when disabled
+    const offToOff = transactions.createTransaction({
+      type: 'transfer',
+      txDate: '2026-12-06',
+      accountId: savings.id,
+      toAccountId: invest.id,
+      amount: 50_000,
+      feeAmount: 4_000,
+    });
+    expect(offToOff.transferKind).toBe('off_budget');
+
+    // Re-enable transferExpenseEnabled and verify bulkMutate('update_account') validates transfer category rules
+    // Moving outflow (bank -> invest, with SHOPPING_ID) to savings (off-budget) makes it off_budget with a category -> CATEGORY_NOT_ALLOWED
+    settings.updateSettings({ transferExpenseEnabled: true });
+    let bulkErr: unknown;
+    try {
+      transactions.bulkMutate({
+        action: 'update_account',
+        ids: [outflow.id],
+        accountId: savings.id,
+      });
+    } catch (err: unknown) {
+      bulkErr = err;
+    }
+    expect(bulkErr).toBeInstanceOf(DomainError);
+    expect(bulkErr).toMatchObject({ code: 'CATEGORY_NOT_ALLOWED', statusCode: 400 });
+    expect(transactions.getTransaction(outflow.id).accountId).toBe(bank.id);
   });
 });

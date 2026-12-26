@@ -151,17 +151,12 @@ interface CursorPayload {
 }
 
 /**
- * Maps source and destination on-budget flags to one of the 4 Transfer-Expense cases.
- * When Transfer-Expense classification is disabled, all transfers are classified as internal.
+ * Maps source and destination on-budget flags strictly by physical on-budget cash boundary.
  */
-export function classifyTransfer(
+export function classifyTransferPhysical(
   srcOnBudget: boolean,
   dstOnBudget: boolean,
-  transferExpenseEnabled = true,
 ): TransferClassification {
-  if (!transferExpenseEnabled) {
-    return 'internal';
-  }
   if (srcOnBudget && dstOnBudget) {
     return 'internal';
   }
@@ -172,6 +167,25 @@ export function classifyTransfer(
     return 'inflow';
   }
   return 'off_budget';
+}
+
+/**
+ * Maps source and destination on-budget flags to one of the 4 Transfer-Expense cases.
+ * Off-budget-to-off-budget transfers always remain 'off_budget'. When Transfer-Expense
+ * classification is disabled, transfers touching an on-budget account classify as 'internal'.
+ */
+export function classifyTransfer(
+  srcOnBudget: boolean,
+  dstOnBudget: boolean,
+  transferExpenseEnabled = true,
+): TransferClassification {
+  if (!srcOnBudget && !dstOnBudget) {
+    return 'off_budget';
+  }
+  if (!transferExpenseEnabled) {
+    return 'internal';
+  }
+  return classifyTransferPhysical(srcOnBudget, dstOnBudget);
 }
 
 function escapeSqlLike(value: string): string {
@@ -227,7 +241,7 @@ function accumulateLedgerFlow(
     transferExpenseEnabled,
   );
   if (kind === 'internal') {
-    if (row.fee_amount > 0) {
+    if (row.fee_amount > 0 && row.src_on_budget === 1) {
       totals.expenses = assertSafeRupiah(totals.expenses + row.fee_amount);
     }
     return;
@@ -583,10 +597,12 @@ export class TransactionsService {
       const existing = conn
         .prepare(
           `SELECT t.id, t.parent_tx_id, t.is_split_parent, t.type, t.account_id, t.to_account_id,
+                  t.category_id, cat.type AS category_type,
                   src.is_on_budget AS src_on_budget, dst.is_on_budget AS dst_on_budget
            FROM transactions t
            JOIN accounts src ON src.id = t.account_id
            LEFT JOIN accounts dst ON dst.id = t.to_account_id
+           LEFT JOIN categories cat ON cat.id = t.category_id
            WHERE t.id IN (${placeholders})`,
         )
         .all(...uniqueIds) as unknown as Array<{
@@ -596,6 +612,8 @@ export class TransactionsService {
         type: TransactionType;
         account_id: string;
         to_account_id: string | null;
+        category_id: string | null;
+        category_type: 'income' | 'expense' | null;
         src_on_budget: number;
         dst_on_budget: number | null;
       }>;
@@ -698,14 +716,50 @@ export class TransactionsService {
           return { affected: Number(result.changes) };
         }
         case 'update_account': {
-          this.requireAccount(conn, input.accountId);
+          const nextAccount = this.requireAccount(conn, input.accountId);
+          const transferExpenseEnabled = isTransferExpenseEnabled(conn);
           for (const row of existing) {
-            if (row.type === 'transfer' && row.to_account_id === input.accountId) {
-              throw new DomainError(
-                'INVALID_TRANSFER',
-                'Transfer source and destination accounts must differ',
-                400,
+            if (row.type === 'transfer') {
+              if (row.to_account_id === input.accountId) {
+                throw new DomainError(
+                  'INVALID_TRANSFER',
+                  'Transfer source and destination accounts must differ',
+                  400,
+                );
+              }
+              const nextKind = classifyTransfer(
+                nextAccount.is_on_budget === 1,
+                row.dst_on_budget === 1,
+                transferExpenseEnabled,
               );
+              if (nextKind === 'outflow' && row.category_type !== 'expense') {
+                throw new DomainError(
+                  'INVALID_TRANSFER_CATEGORY',
+                  'On-budget to off-budget transfer requires an expense category',
+                  400,
+                );
+              }
+              if (
+                nextKind === 'inflow' &&
+                row.category_id !== null &&
+                row.category_type !== 'income'
+              ) {
+                throw new DomainError(
+                  'INVALID_TRANSFER_CATEGORY',
+                  'Off-budget to on-budget transfer category must be an income category',
+                  400,
+                );
+              }
+              if (
+                (nextKind === 'internal' || nextKind === 'off_budget') &&
+                row.category_id !== null
+              ) {
+                throw new DomainError(
+                  'CATEGORY_NOT_ALLOWED',
+                  'Internal and off-budget transfers cannot have a category',
+                  400,
+                );
+              }
             }
           }
           const result = conn

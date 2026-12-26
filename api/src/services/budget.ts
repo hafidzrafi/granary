@@ -15,7 +15,7 @@ import type { Database } from 'node:sqlite';
 import { SYSTEM_TRANSFER_FEE_CATEGORY_ID } from '../db/seed.js';
 import { withImmediateTx } from '../db/tx.js';
 import { isTransferExpenseEnabled } from './settings.js';
-import { classifyTransfer } from './transactions.js';
+import { classifyTransfer, classifyTransferPhysical } from './transactions.js';
 
 /**
  * Domain error carrying a machine-readable code, HTTP status code, and optional details.
@@ -207,25 +207,50 @@ function adjustEnvelopeAssignedRow(
   upsertEnvelopeAssignedRow(db, month, categoryId, nextAssigned, now);
 }
 
+export interface BudgetSummaryWithLiquid {
+  readonly summary: BudgetSummary;
+  readonly liquidOnBudgetAssets: number;
+}
+
 /**
- * Computes the complete YNAB zero-based budget state for a target YYYY-MM month,
- * enforcing split-leaf aggregation, Transfer-Expense rules, positive rollover,
- * and prior-month overspending absorption.
+ * Computes the complete YNAB zero-based budget state alongside liquid on-budget asset cash
+ * in a single covering-index pass over transactions.
  */
-export function computeBudgetSummary(db: Database, month: string): BudgetSummary {
+export function computeBudgetSummaryWithLiquid(
+  db: Database,
+  month: string,
+): BudgetSummaryWithLiquid {
   const targetMonth = assertValidMonth(month);
   const { endDate } = monthBounds(targetMonth);
   const transferExpenseEnabled = isTransferExpenseEnabled(db);
 
   const onBudgetRows = db
-    .prepare('SELECT id, initial_balance, initial_balance_date FROM accounts WHERE is_on_budget = 1')
-    .all() as Array<{ id: string; initial_balance: number; initial_balance_date: string | null }>;
+    .prepare(
+      `SELECT a.id, a.initial_balance, a.initial_balance_date, g.kind
+       FROM accounts a
+       JOIN account_groups g ON g.id = a.group_id
+       WHERE a.is_on_budget = 1`,
+    )
+    .all() as Array<{
+    id: string;
+    initial_balance: number;
+    initial_balance_date: string | null;
+    kind: 'asset' | 'liability';
+  }>;
   const onBudgetAccountIds = new Set<string>();
+  const liquidAssetAccountIds = new Set<string>();
   let initialOnBudgetCash = 0;
+  let initialLiquidAssets = 0;
   for (const row of onBudgetRows) {
     onBudgetAccountIds.add(row.id);
-    if (row.initial_balance_date === null || row.initial_balance_date <= endDate) {
-      initialOnBudgetCash = assertSafeRupiah(initialOnBudgetCash + row.initial_balance);
+    const effectiveInit =
+      row.initial_balance_date === null || row.initial_balance_date <= endDate
+        ? row.initial_balance
+        : 0;
+    initialOnBudgetCash = assertSafeRupiah(initialOnBudgetCash + effectiveInit);
+    if (row.kind === 'asset') {
+      liquidAssetAccountIds.add(row.id);
+      initialLiquidAssets = assertSafeRupiah(initialLiquidAssets + effectiveInit);
     }
   }
 
@@ -270,6 +295,7 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
   let totalInflowsThrough = 0;
   let totalUncategorizedOutflowsThrough = 0;
   let cashDelta = 0;
+  let liquidAssetDelta = 0;
 
   // Streaming scan over idx_transactions_split_parent_tx_date (no temp B-tree, no table lookup).
   const groupedStmt = db.prepare(
@@ -294,6 +320,20 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
     activeMonthsSet.add(txMonth);
     const srcOnBudget = onBudgetAccountIds.has(accountId);
     const dstOnBudget = toAccountId !== null && onBudgetAccountIds.has(toAccountId);
+    const srcLiquid = liquidAssetAccountIds.has(accountId);
+    const dstLiquid = toAccountId !== null && liquidAssetAccountIds.has(toAccountId);
+    if (txType === 'income' && srcLiquid) {
+      liquidAssetDelta = assertSafeRupiah(liquidAssetDelta + totalAmount);
+    } else if (txType === 'expense' && srcLiquid) {
+      liquidAssetDelta = assertSafeRupiah(liquidAssetDelta - totalAmount);
+    } else if (txType === 'transfer') {
+      if (srcLiquid) {
+        liquidAssetDelta = assertSafeRupiah(liquidAssetDelta - totalAmount - totalFee);
+      }
+      if (dstLiquid) {
+        liquidAssetDelta = assertSafeRupiah(liquidAssetDelta + totalAmount);
+      }
+    }
     const cat = categoryId !== null ? categoryInfo.get(categoryId) : undefined;
     const topCategoryId = cat?.topId ?? null;
     const categoryType = cat?.type ?? null;
@@ -321,8 +361,10 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
     }
 
     if (txType === 'transfer') {
-      const kind = classifyTransfer(srcOnBudget, dstOnBudget, transferExpenseEnabled);
-      if (kind === 'internal') {
+      const physicalKind = classifyTransferPhysical(srcOnBudget, dstOnBudget);
+      const reportKind = classifyTransfer(srcOnBudget, dstOnBudget, transferExpenseEnabled);
+
+      if (physicalKind === 'internal') {
         cashDelta = assertSafeRupiah(cashDelta - totalFee);
         if (totalFee > 0) {
           addToNestedMap(
@@ -332,9 +374,9 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
             -totalFee,
           );
         }
-      } else if (kind === 'outflow') {
+      } else if (physicalKind === 'outflow') {
         cashDelta = assertSafeRupiah(cashDelta - totalAmount - totalFee);
-        if (categoryType === 'expense' && topCategoryId !== null) {
+        if (reportKind === 'outflow' && categoryType === 'expense' && topCategoryId !== null) {
           addToNestedMap(activityByMonth, txMonth, topCategoryId, -totalAmount);
         } else {
           totalUncategorizedOutflowsThrough = assertSafeRupiah(
@@ -349,7 +391,7 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
             -totalFee,
           );
         }
-      } else if (kind === 'inflow') {
+      } else if (physicalKind === 'inflow') {
         cashDelta = assertSafeRupiah(cashDelta + totalAmount);
         totalInflowsThrough = assertSafeRupiah(totalInflowsThrough + totalAmount);
       }
@@ -471,17 +513,31 @@ export function computeBudgetSummary(db: Database, month: string): BudgetSummary
       priorMonthsOverspending,
   );
 
+  const liquidOnBudgetAssets = Math.max(0, assertSafeRupiah(initialLiquidAssets + liquidAssetDelta));
+
   return {
-    month: targetMonth,
-    onBudgetCash,
-    readyToAssign,
-    totalAssigned,
-    totalActivity,
-    totalAvailable,
-    totalOverspending,
-    priorMonthsOverspending,
-    envelopes,
+    summary: {
+      month: targetMonth,
+      onBudgetCash,
+      readyToAssign,
+      totalAssigned,
+      totalActivity,
+      totalAvailable,
+      totalOverspending,
+      priorMonthsOverspending,
+      envelopes,
+    },
+    liquidOnBudgetAssets,
   };
+}
+
+/**
+ * Computes the complete YNAB zero-based budget state for a target YYYY-MM month,
+ * enforcing split-leaf aggregation, Transfer-Expense rules, positive rollover,
+ * and prior-month overspending absorption.
+ */
+export function computeBudgetSummary(db: Database, month: string): BudgetSummary {
+  return computeBudgetSummaryWithLiquid(db, month).summary;
 }
 
 /**
@@ -708,6 +764,10 @@ export class BudgetService {
 
   getBudgetSummary(month: string): BudgetSummary {
     return computeBudgetSummary(this.db, month);
+  }
+
+  getBudgetSummaryWithLiquid(month: string): BudgetSummaryWithLiquid {
+    return computeBudgetSummaryWithLiquid(this.db, month);
   }
 
   setEnvelopeAssigned(month: string, categoryId: string, assigned: number): BudgetSummary {

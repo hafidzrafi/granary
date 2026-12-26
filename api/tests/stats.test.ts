@@ -422,12 +422,29 @@ describe('StatsService (distributions, 4-case Transfer-Expense matrix, 8-month d
       });
 
       expect(disabledStats.totalIncome).toBe(0);
-      expect(disabledStats.totalExpense).toBe(6_000);
+      expect(disabledStats.totalExpense).toBe(2_500);
       expect(disabledFilter.income.total).toBe(disabledTx.income);
       expect(disabledFilter.expenses.total).toBe(disabledTx.expenses);
       expect(shoppingDrill.totalAmount).toBe(0);
       expect(salaryDrill.totalAmount).toBe(0);
-      expect(feeDrill.totalAmount).toBe(6_000);
+      expect(feeDrill.totalAmount).toBe(2_500);
+
+      // Off-budget -> off-budget fee must never be counted as expense even when disabled
+      const loanId = insertAccount(db, { groupId: GROUP_SAVINGS, name: 'Loan', isOnBudget: false });
+      insertTx(db, {
+        type: 'transfer',
+        txDate: '2026-12-07',
+        accountId: savingsId,
+        toAccountId: loanId,
+        amount: 100_000,
+        feeAmount: 5_000,
+      });
+      const afterOffStats = getStats(db, {
+        mode: 'monthly',
+        type: 'expense',
+        anchorDate: '2026-12-15',
+      });
+      expect(afterOffStats.totalExpense).toBe(2_500);
     } finally {
       db.close();
     }

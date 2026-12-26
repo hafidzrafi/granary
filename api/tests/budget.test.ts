@@ -480,18 +480,43 @@ describe('BudgetService (YNAB zero-based engine & targets)', () => {
         enabled.envelopes.find((e) => e.categoryId === SYSTEM_TRANSFER_FEE_CATEGORY_ID)?.activity,
       ).toBe(-2_500);
 
-      // Disabled: all transfers classified as internal -> principal neutral, fees only (-6_000)
+      // Disabled: envelope activity for CAT_HOUSEHOLD is 0, but physical onBudgetCash (1_797_500)
+      // still reflects real money leaving/entering BCA, and only fees paid by on-budget accounts
+      // (-2_500) hit Transfer Fee (3_500 fee on Savings -> BCA was paid by off-budget Savings).
       settings.updateSettings({ transferExpenseEnabled: false });
       const disabled = computeBudgetSummary(db, '2026-12');
-      expect(disabled.readyToAssign).toBe(2_000_000);
+      expect(disabled.onBudgetCash).toBe(1_797_500);
+      expect(disabled.readyToAssign).toBe(1_800_000);
       expect(disabled.envelopes.find((e) => e.categoryId === CAT_HOUSEHOLD)?.activity).toBe(0);
       expect(
         disabled.envelopes.find((e) => e.categoryId === SYSTEM_TRANSFER_FEE_CATEGORY_ID)?.activity,
-      ).toBe(-6_000);
+      ).toBe(-2_500);
       const posAvail = disabled.envelopes.reduce((s, e) => s + Math.max(0, e.available), 0);
       expect(disabled.readyToAssign + posAvail - disabled.totalOverspending).toBe(
         disabled.onBudgetCash,
       );
+
+      // Off-budget -> Off-budget transfer with fee must never touch onBudgetCash or Transfer Fee
+      const loanId = insertAccount(db, {
+        name: 'Loan',
+        groupId: GROUP_LOANS,
+        initialBalance: 0,
+        isOnBudget: false,
+      });
+      insertTx(db, {
+        type: 'transfer',
+        txDate: '2026-12-07',
+        accountId: savingsId,
+        toAccountId: loanId,
+        amount: 100_000,
+        feeAmount: 5_000,
+      });
+      const afterOffBudgetFee = computeBudgetSummary(db, '2026-12');
+      expect(afterOffBudgetFee.onBudgetCash).toBe(1_797_500);
+      expect(
+        afterOffBudgetFee.envelopes.find((e) => e.categoryId === SYSTEM_TRANSFER_FEE_CATEGORY_ID)
+          ?.activity,
+      ).toBe(-2_500);
     } finally {
       db.close();
     }

@@ -149,11 +149,6 @@ interface AccountJoinedRow {
   updated_at: string;
 }
 
-interface AccountFlowAggRow {
-  account_id: string;
-  delta: number;
-}
-
 interface MonthlyFlowRow {
   month: string;
   deposit: number;
@@ -613,18 +608,39 @@ export class AccountsService {
       flowByMonth.set(row.month, row);
     }
 
+    const openingByMonth = new Map<string, number>();
+    const openingRows = this.db
+      .prepare(
+        `SELECT substr(initial_balance_date, 1, 7) AS month,
+                COALESCE(SUM(initial_balance), 0) AS total
+         FROM accounts
+         WHERE initial_balance_date IS NOT NULL
+           AND initial_balance_date >= ?
+           AND initial_balance_date <= ?
+         GROUP BY substr(initial_balance_date, 1, 7)`,
+      )
+      .all(startDate, endDate) as unknown as Array<{ month: string; total: number }>;
+    for (const row of openingRows) {
+      openingByMonth.set(row.month, row.total);
+    }
+
+    const priorEndDate = monthBounds(addMonths(startMonth, -1)).endDate;
+    let runningNetWorth = this.listAccounts({ includeHidden: true, asOfDate: priorEndDate }).summary
+      .total;
+
     const series: AccountTotalStatsPoint[] = [];
     for (let i = 0; i < months; i += 1) {
       const m = addMonths(startMonth, i);
-      const bounds = monthBounds(m);
-      const netWorth = this.listAccounts({ includeHidden: true, asOfDate: bounds.endDate }).summary
-        .total;
       const flow = flowByMonth.get(m);
+      const deposit = flow?.deposit ?? 0;
+      const withdrawal = flow?.withdrawal ?? 0;
+      const openingDelta = openingByMonth.get(m) ?? 0;
+      runningNetWorth = assertSafeRupiah(runningNetWorth + deposit - withdrawal + openingDelta);
       series.push({
         month: m,
-        balance: netWorth,
-        deposit: flow?.deposit ?? 0,
-        withdrawal: flow?.withdrawal ?? 0,
+        balance: runningNetWorth,
+        deposit,
+        withdrawal,
       });
     }
 
@@ -752,26 +768,32 @@ export class AccountsService {
       const items: AccountLedgerPeriodItem[] = [];
       let totalDeposit = 0;
       let totalWithdrawal = 0;
+      const priorYearEnd = `${String(Number(year) - 1)}-12-31`;
+      let runningBalance = this.computeSingleBalance(
+        accountId,
+        effectiveInitialBalance(account.initialBalance, account.initialBalanceDate, priorYearEnd),
+        priorYearEnd,
+      );
+      const openingMonth =
+        account.initialBalanceDate !== null && account.initialBalanceDate.startsWith(`${year}-`)
+          ? account.initialBalanceDate.slice(0, 7)
+          : null;
 
       for (let m = 1; m <= 12; m += 1) {
         const period = `${year}-${m.toString().padStart(2, '0')}`;
-        const bounds = monthBounds(period);
         const flow = flowMap.get(period);
         const deposit = flow?.deposit ?? 0;
         const withdrawal = flow?.withdrawal ?? 0;
         totalDeposit = assertSafeRupiah(totalDeposit + deposit);
         totalWithdrawal = assertSafeRupiah(totalWithdrawal + withdrawal);
-        const balance = this.computeSingleBalance(
-          accountId,
-          effectiveInitialBalance(account.initialBalance, account.initialBalanceDate, bounds.endDate),
-          bounds.endDate,
-        );
+        const openingDelta = openingMonth === period ? account.initialBalance : 0;
+        runningBalance = assertSafeRupiah(runningBalance + deposit - withdrawal + openingDelta);
         items.push({
           period,
           deposit,
           withdrawal,
           total: assertSafeRupiah(deposit - withdrawal),
-          balance,
+          balance: runningBalance,
         });
       }
 
@@ -782,15 +804,7 @@ export class AccountsService {
           deposit: totalDeposit,
           withdrawal: totalWithdrawal,
           total: assertSafeRupiah(totalDeposit - totalWithdrawal),
-          balance: this.computeSingleBalance(
-            accountId,
-            effectiveInitialBalance(
-              account.initialBalance,
-              account.initialBalanceDate,
-              `${year}-12-31`,
-            ),
-            `${year}-12-31`,
-          ),
+          balance: runningBalance,
         },
         transactions: [],
         items,
@@ -841,24 +855,22 @@ export class AccountsService {
 
     let totalDeposit = 0;
     let totalWithdrawal = 0;
+    let runningBalance = account.initialBalanceDate === null ? account.initialBalance : 0;
+    const openingYear =
+      account.initialBalanceDate !== null ? account.initialBalanceDate.slice(0, 4) : null;
     const items: AccountLedgerPeriodItem[] = years.map((row) => {
       totalDeposit = assertSafeRupiah(totalDeposit + row.deposit);
       totalWithdrawal = assertSafeRupiah(totalWithdrawal + row.withdrawal);
-      const balance = this.computeSingleBalance(
-        accountId,
-        effectiveInitialBalance(
-          account.initialBalance,
-          account.initialBalanceDate,
-          `${row.period}-12-31`,
-        ),
-        `${row.period}-12-31`,
+      const openingDelta = openingYear === row.period ? account.initialBalance : 0;
+      runningBalance = assertSafeRupiah(
+        runningBalance + row.deposit - row.withdrawal + openingDelta,
       );
       return {
         period: row.period,
         deposit: row.deposit,
         withdrawal: row.withdrawal,
         total: assertSafeRupiah(row.deposit - row.withdrawal),
-        balance,
+        balance: runningBalance,
       };
     });
 
@@ -877,30 +889,37 @@ export class AccountsService {
   }
 
   private computeBalanceMap(asOfDate: string): Map<string, number> {
-    const rows = this.db
-      .prepare(
-        `SELECT account_id, SUM(delta) AS delta
-         FROM (
-           SELECT account_id,
-                  CASE
-                    WHEN type = 'income' THEN amount
-                    WHEN type = 'expense' THEN -amount
-                    WHEN type = 'transfer' THEN -(amount + fee_amount)
-                  END AS delta
-           FROM transactions
-           WHERE parent_tx_id IS NULL AND tx_date <= ?
-           UNION ALL
-           SELECT to_account_id AS account_id, amount AS delta
-           FROM transactions
-           WHERE parent_tx_id IS NULL AND type = 'transfer' AND to_account_id IS NOT NULL AND tx_date <= ?
-         )
-         GROUP BY account_id`,
-      )
-      .all(asOfDate, asOfDate) as unknown as AccountFlowAggRow[];
+    // Covering index pass over idx_transactions_split_parent_tx_date (SUM(children) === parent on same account_id).
+    const stmt = this.db.prepare(
+      `SELECT type, account_id, to_account_id, SUM(amount), SUM(fee_amount)
+       FROM transactions
+       WHERE is_split_parent = 0 AND tx_date <= ?
+       GROUP BY type, account_id, to_account_id`,
+    );
+    stmt.setReturnArrays(true);
+    const rows = stmt.all(asOfDate) as unknown as Array<
+      ['income' | 'expense' | 'transfer', string, string | null, number, number]
+    >;
 
     const map = new Map<string, number>();
-    for (const row of rows) {
-      map.set(row.account_id, row.delta);
+    const addDelta = (accountId: string, delta: number): void => {
+      if (delta === 0) {
+        return;
+      }
+      map.set(accountId, assertSafeRupiah((map.get(accountId) ?? 0) + delta));
+    };
+
+    for (const [type, accountId, toAccountId, totalAmount, totalFee] of rows) {
+      if (type === 'income') {
+        addDelta(accountId, totalAmount);
+      } else if (type === 'expense') {
+        addDelta(accountId, -totalAmount);
+      } else {
+        addDelta(accountId, -(totalAmount + totalFee));
+        if (toAccountId !== null) {
+          addDelta(toAccountId, totalAmount);
+        }
+      }
     }
     return map;
   }

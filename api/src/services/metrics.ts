@@ -171,8 +171,8 @@ function consumeFromBuckets(
 export function computeAgeOfMoney(db: Database, asOfDate?: string): number | null {
   const cutoffDate = resolveValidatedDate(asOfDate);
   const onBudgetRows = db
-    .prepare('SELECT id FROM accounts WHERE is_on_budget = 1')
-    .all() as Array<{ id: string }>;
+    .prepare('SELECT id, initial_balance, initial_balance_date FROM accounts WHERE is_on_budget = 1')
+    .all() as Array<{ id: string; initial_balance: number; initial_balance_date: string | null }>;
   if (onBudgetRows.length === 0) {
     return null;
   }
@@ -218,6 +218,40 @@ export function computeAgeOfMoney(db: Database, asOfDate?: string): number | nul
   let writeIdx = 0;
   let totalOutflows = 0;
 
+  // Prepare chronological opening-balance FIFO buckets for positive on-budget Equity balances
+  const datedOpeningBuckets: Array<{ epochDay: number; remaining: number }> = [];
+  let undatedOpeningTotal = 0;
+  for (const acc of onBudgetRows) {
+    if (acc.initial_balance <= 0) {
+      continue;
+    }
+    if (acc.initial_balance_date === null) {
+      undatedOpeningTotal = assertSafeRupiah(undatedOpeningTotal + acc.initial_balance);
+    } else if (acc.initial_balance_date <= cutoffDate) {
+      datedOpeningBuckets.push({
+        epochDay: toUtcEpochDay(acc.initial_balance_date, dayCache),
+        remaining: acc.initial_balance,
+      });
+    }
+  }
+  datedOpeningBuckets.sort((a, b) => a.epochDay - b.epochDay);
+  let openingIdx = 0;
+  let undatedSeeded = undatedOpeningTotal === 0;
+  const seedOpeningUpTo = (epochDay: number): void => {
+    while (openingIdx < datedOpeningBuckets.length) {
+      const next = datedOpeningBuckets[openingIdx];
+      if (next === undefined || next.epochDay > epochDay) {
+        break;
+      }
+      buckets.push({ epochDay: next.epochDay, remaining: next.remaining });
+      openingIdx += 1;
+    }
+    if (!undatedSeeded) {
+      buckets.push({ epochDay, remaining: undatedOpeningTotal });
+      undatedSeeded = true;
+    }
+  };
+
   if (tailStartDate !== null) {
     // Stream all days strictly before tailStartDate via covering index (no temp B-tree).
     const prefixStmt = db.prepare(
@@ -234,7 +268,9 @@ export function computeAgeOfMoney(db: Database, asOfDate?: string): number | nul
     let dayOutflow = 0;
     const flushDay = (): void => {
       if (dayOutflow > 0 && currentDay.length > 0) {
-        const age = consumeFromBuckets(buckets, state, toUtcEpochDay(currentDay, dayCache), dayOutflow);
+        const dayEpoch = toUtcEpochDay(currentDay, dayCache);
+        seedOpeningUpTo(dayEpoch);
+        const age = consumeFromBuckets(buckets, state, dayEpoch, dayOutflow);
         if (age !== null) {
           lastTenAges[writeIdx] = age;
           writeIdx = (writeIdx + 1) % 10;
@@ -250,12 +286,14 @@ export function computeAgeOfMoney(db: Database, asOfDate?: string): number | nul
         flushDay();
         currentDay = txDate;
       }
+      const rowDay = toUtcEpochDay(txDate, dayCache);
+      seedOpeningUpTo(rowDay);
       const srcOnBudget = onBudgetIds.has(accountId);
       const dstOnBudget = toAccountId !== null && onBudgetIds.has(toAccountId);
       if (type === 'income' && srcOnBudget && totalAmount > 0) {
-        buckets.push({ epochDay: toUtcEpochDay(txDate, dayCache), remaining: totalAmount });
+        buckets.push({ epochDay: rowDay, remaining: totalAmount });
       } else if (type === 'transfer' && !srcOnBudget && dstOnBudget && totalAmount > 0) {
-        buckets.push({ epochDay: toUtcEpochDay(txDate, dayCache), remaining: totalAmount });
+        buckets.push({ epochDay: rowDay, remaining: totalAmount });
       }
       if (type === 'expense' && srcOnBudget) {
         dayOutflow += totalAmount;
@@ -287,6 +325,7 @@ export function computeAgeOfMoney(db: Database, asOfDate?: string): number | nul
     const srcOnBudget = onBudgetIds.has(accountId);
     const dstOnBudget = toAccountId !== null && onBudgetIds.has(toAccountId);
     const rowDay = toUtcEpochDay(txDate, dayCache);
+    seedOpeningUpTo(rowDay);
 
     if ((type === 'income' && srcOnBudget) || (type === 'transfer' && !srcOnBudget && dstOnBudget)) {
       if (amount > 0) {
@@ -574,12 +613,13 @@ export function computeFinancialRunway(
   mode?: RunwayBurnMode,
   month?: string,
   now: Date | string | number = new Date(),
+  precomputed?: { readonly liquidCash?: number },
 ): FinancialRunwayResult {
   const resolvedMode = resolveRunwayMode(db, mode);
   const targetMonth = resolveValidatedMonth(month, now);
   const { endDate } = monthBounds(targetMonth);
 
-  const liquidCash = computeLiquidOnBudgetAssets(db, endDate);
+  const liquidCash = precomputed?.liquidCash ?? computeLiquidOnBudgetAssets(db, endDate);
   const burnRate =
     resolvedMode === 'avg_3m'
       ? computeAvg3mBurnRate(db, targetMonth, now)
@@ -636,7 +676,8 @@ export class MetricsService {
     mode?: RunwayBurnMode,
     month?: string,
     now?: Date | string | number,
+    precomputed?: { readonly liquidCash?: number },
   ): FinancialRunwayResult {
-    return computeFinancialRunway(this.db, mode, month, now);
+    return computeFinancialRunway(this.db, mode, month, now, precomputed);
   }
 }
